@@ -1,52 +1,48 @@
 #!/bin/bash
-# Build harbour-retrofit for Sailfish OS (aarch64)
-#
-# WHY THIS EXISTS: `sfdk build` doesn't work for Rust on VirtualBox because
-# the FUSE-mounted workspace doesn't support cargo's mmap operations.
-# This script builds from the engine's internal btrfs filesystem instead.
-# See: https://github.com/Whisperfish/whisperfish/blob/main/doc/building-from-source.md
+# Build harbour-retrofit for Sailfish OS (aarch64) via sfdk build.
 #
 # Prerequisites (run once):
-#   sfdk engine exec sudo zypper install -y cross-aarch64-gcc cross-aarch64-binutils cross-aarch64-sysroot rust-std-static-aarch64-unknown-linux-gnu
-#   sfdk engine exec sudo bash -c 'mkdir -p /opt/cross/aarch64-meego-linux-gnu/bin && for tool in as ld ar nm objdump strip; do ln -sf /opt/cross/bin/aarch64-meego-linux-gnu-$tool /opt/cross/aarch64-meego-linux-gnu/bin/$tool; done'
+#   - Sailfish SDK installed with Docker engine
+#   - sfdk in PATH (e.g. ~/SailfishOS/bin/sfdk)
+#   - SailfishWorkspace configured at ~/SailfishWorkspace with .sfdk/ directory
+#   - Build target set: SailfishOS-5.1.0.11-aarch64
+#
+# The build runs via `sfdk build` inside the SailfishWorkspace, which handles
+# SB2 cross-compilation, Rust toolchain, and Qt/sailfishapp linking automatically.
+# See: https://gitlab.com/whisperfish/whisperfish/-/blob/main/doc/building-from-source.md
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ENGINE_DIR="/home/mersdk/retrofit-build"
-SYSROOT="/srv/mer/targets/SailfishOS-5.1.0.11-aarch64"
+WORKSPACE="${SAILFISH_WORKSPACE:-$HOME/SailfishWorkspace}"
+TARGET="SailfishOS-5.1.0.11-aarch64"
 
-echo "=== Syncing source to build engine ==="
-# Clean old build in engine
-sfdk engine exec rm -rf "$ENGINE_DIR" 2>/dev/null || true
-# Copy source to engine's internal filesystem (avoids FUSE mmap issue)
-sfdk engine exec cp -a /home/gobuki/SailfishWorkspace "$ENGINE_DIR"
+if [ ! -d "$WORKSPACE/.sfdk" ]; then
+    echo "ERROR: SailfishWorkspace not found at $WORKSPACE"
+    echo "Set SAILFISH_WORKSPACE or create the workspace first."
+    exit 1
+fi
 
-echo "=== Building for aarch64 ==="
-sfdk engine exec bash -c "
-cd $ENGINE_DIR &&
-export PATH=\"/opt/cross/bin:\$PATH\" &&
-export SYSROOT=$SYSROOT &&
-export SB2_RUST_TARGET_TRIPLE=aarch64-unknown-linux-gnu &&
-export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-meego-linux-gnu-gcc &&
-export CC_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-gcc &&
-export CXX_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-g++ &&
-export AR_aarch64_unknown_linux_gnu=aarch64-meego-linux-gnu-ar &&
-export CFLAGS_aarch64_unknown_linux_gnu=\"--sysroot=\$SYSROOT\" &&
-export CXXFLAGS_aarch64_unknown_linux_gnu=\"--sysroot=\$SYSROOT\" &&
-export RUSTFLAGS=\"-L \$SYSROOT/usr/lib64 -L \$SYSROOT/lib64 -C link-arg=-B\$SYSROOT/usr/lib64 -C link-arg=--sysroot=\$SYSROOT -C link-arg=-Wl,-rpath-link=\$SYSROOT/usr/lib64 -C link-arg=-Wl,-rpath-link=\$SYSROOT/lib64\" &&
-export PKG_CONFIG_ALLOW_CROSS_aarch64_unknown_linux_gnu=1 &&
-export PKG_CONFIG_PATH=\"\$SYSROOT/usr/lib64/pkgconfig\" &&
-export PKG_CONFIG_SYSROOT_DIR=\"\$SYSROOT\" &&
-export QT_INCLUDE_PATH=\"\$SYSROOT/usr/include/qt5\" &&
-export QT_LIBRARY_PATH=\"\$SYSROOT/usr/lib64\" &&
-export QMAKE=\"\$SYSROOT/usr/bin/qmake\" &&
-cargo build --release -p harbour-retrofit
-"
+echo "=== Syncing source to SailfishWorkspace ==="
+rsync -a --delete \
+    --exclude='target/' \
+    --exclude='.git/' \
+    --exclude='RPMS/' \
+    "$SCRIPT_DIR/" "$WORKSPACE/"
 
-echo "=== Copying binary to host ==="
+echo "=== Building via sfdk build ==="
+cd "$WORKSPACE"
+sfdk -c target="$TARGET" build
+
+echo "=== Copying binary back ==="
 mkdir -p "$SCRIPT_DIR/target/aarch64-unknown-linux-gnu/release"
-sfdk engine exec cat "$ENGINE_DIR/target/aarch64-unknown-linux-gnu/release/harbour-retrofit" > "$SCRIPT_DIR/target/aarch64-unknown-linux-gnu/release/harbour-retrofit"
+cp "$WORKSPACE/target/aarch64-unknown-linux-gnu/release/harbour-retrofit" \
+   "$SCRIPT_DIR/target/aarch64-unknown-linux-gnu/release/harbour-retrofit"
+
+echo "=== Copying RPM ==="
+mkdir -p "$SCRIPT_DIR/rpms"
+cp "$WORKSPACE"/RPMS/*.rpm "$SCRIPT_DIR/rpms/" 2>/dev/null || true
 
 echo "=== Done ==="
 file "$SCRIPT_DIR/target/aarch64-unknown-linux-gnu/release/harbour-retrofit"
+ls -lh "$SCRIPT_DIR/rpms/"*.rpm 2>/dev/null

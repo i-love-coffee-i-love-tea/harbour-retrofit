@@ -26,6 +26,10 @@ It allows you to manage locations and courses on your Garmin watch.
 
 %build
 
+# qmake setup (following Whisperfish's approach)
+# qttypes tries qmake6 first, so point it straight to qmake
+export QMAKE=/usr/bin/qmake
+
 # Cross-compilation setup (following Whisperfish's approach)
 %ifarch aarch64
 export SB2_RUST_TARGET_TRIPLE=aarch64-unknown-linux-gnu
@@ -64,6 +68,9 @@ Exec=%{name}
 Name=RetroFIT
 EOF
 
+mkdir -p %{buildroot}%{_datadir}/mapplauncherd/privileges.d
+install -m 644 %{_sourcedir}/%{name}.privileges %{buildroot}%{_datadir}/mapplauncherd/privileges.d/
+
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/86x86/apps
 # TODO: install app icon
 
@@ -72,3 +79,4 @@ mkdir -p %{buildroot}%{_datadir}/icons/hicolor/86x86/apps
 %{_bindir}/%{name}
 %{_datadir}/%{name}/qml
 %{_datadir}/applications/%{name}.desktop
+%{_datadir}/mapplauncherd/privileges.d/%{name}.privileges
