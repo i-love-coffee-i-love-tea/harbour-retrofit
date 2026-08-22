@@ -75,6 +75,7 @@ ApplicationWindow {
 
         MouseArea {
             anchors.fill: parent
+            enabled: notification.opacity > 0
             onClicked: notification.opacity = 0.0
         }
     }

@@ -3,6 +3,8 @@ import Sailfish.Silica 1.0
 
 Page {
     id: settingsPage
+    backNavigation: true
+    showNavigationIndicator: true
 
     SilicaFlickable {
         anchors.fill: parent
