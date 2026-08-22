@@ -1,0 +1,13 @@
+[package]
+name = "harbour-retrofit"
+version = "0.1.0"
+edition = "2021"
+description = "RetroFIT — Garmin FIT file manager for Sailfish OS"
+
+[dependencies]
+retrofit-core = { path = "../retrofit-core" }
+qmetaobject = "0.2"
+chrono = "0.4"
+log = "0.4"
+env_logger = "0.11"
+sailors = { git = "https://gitlab.com/whisperfish/sailo-rs.git" }

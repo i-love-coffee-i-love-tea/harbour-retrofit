@@ -1,0 +1,11 @@
+[package]
+name = "retrofit-core"
+version = "0.1.0"
+edition = "2021"
+description = "RetroFIT core library — FIT file parsing, GPX conversion, location/course management"
+
+[dependencies]
+quick-xml = { version = "0.36", features = ["serialize"] }
+chrono = "0.4"
+log = "0.4"
+env_logger = "0.11"
