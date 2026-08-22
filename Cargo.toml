@@ -1,0 +1,3 @@
+[workspace]
+members = ["retrofit-core", "retrofit-cli", "retrofit-sailfish"]
+resolver = "2"
