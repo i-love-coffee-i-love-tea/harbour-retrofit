@@ -1,6 +1,5 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
-import MapboxMap 1.0
 
 Page {
     id: newCoursePage
@@ -10,75 +9,15 @@ Page {
 
     function addPoint(lat, lon) {
         coursePoints.push({"lat": lat, "lon": lon})
-        updateMap()
+        coursePointsChanged()
+        courseCanvas.requestPaint()
     }
 
     function undoPoint() {
         if (coursePoints.length > 0) {
             coursePoints.pop()
-            updateMap()
-        }
-    }
-
-    function updateMap() {
-        // Update line
-        if (coursePoints.length >= 2) {
-            var lineCoords = []
-            for (var i = 0; i < coursePoints.length; i++) {
-                lineCoords.push([coursePoints[i].lon, coursePoints[i].lat])
-            }
-            var lineGeojson = JSON.stringify({
-                "type": "Feature",
-                "properties": {},
-                "geometry": {"type": "LineString", "coordinates": lineCoords}
-            })
-
-            if (map.querySourceExists("course-line")) {
-                map.updateSource("course-line", {"type": "geojson", "data": lineGeojson})
-            } else {
-                map.addSource("course-line", {"type": "geojson", "data": lineGeojson})
-                map.addLayer("course-line-layer", {
-                    "type": "line",
-                    "source": "course-line",
-                    "layout": {"line-join": "round", "line-cap": "round"},
-                    "paint": {"line-color": Theme.highlightColor, "line-width": 4}
-                })
-            }
-        } else if (map.querySourceExists("course-line")) {
-            map.removeLayer("course-line-layer")
-            map.removeSource("course-line")
-        }
-
-        // Update points
-        if (coursePoints.length >= 1) {
-            var features = []
-            for (var j = 0; j < coursePoints.length; j++) {
-                features.push({
-                    "type": "Feature",
-                    "properties": {"index": j},
-                    "geometry": {"type": "Point", "coordinates": [coursePoints[j].lon, coursePoints[j].lat]}
-                })
-            }
-            var ptsGeojson = JSON.stringify({"type": "FeatureCollection", "features": features})
-
-            if (map.querySourceExists("course-points")) {
-                map.updateSource("course-points", {"type": "geojson", "data": ptsGeojson})
-            } else {
-                map.addSource("course-points", {"type": "geojson", "data": ptsGeojson})
-                map.addLayer("course-point-circles", {
-                    "type": "circle",
-                    "source": "course-points",
-                    "paint": {
-                        "circle-color": Theme.highlightColor,
-                        "circle-radius": 7,
-                        "circle-stroke-color": "#ffffff",
-                        "circle-stroke-width": 2
-                    }
-                })
-            }
-        } else if (map.querySourceExists("course-points")) {
-            map.removeLayer("course-point-circles")
-            map.removeSource("course-points")
+            coursePointsChanged()
+            courseCanvas.requestPaint()
         }
     }
 
@@ -100,55 +39,83 @@ Page {
             description: pointCount + " points"
         }
 
-        MapboxMap {
-            id: map
+        Item {
+            id: mapArea
             anchors.top: header.bottom
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: inputPanel.top
 
-            center: QtPositioning.coordinate(52.52, 13.405)
-            zoomLevel: 12.0
-            minimumZoomLevel: 2.0
-            maximumZoomLevel: 19.0
-
-            styleUrl: "https://demotiles.maplibre.org/style.json"
-            cacheDatabaseDefaultPath: true
-
-            MapboxMapGestureArea {
-                id: gestureArea
-                map: map
-                activeClickedGeo: true
-
-                onClickedGeo: {
-                    addPoint(geocoordinate.latitude, geocoordinate.longitude)
-                }
-            }
-        }
-
-        // Undo button
-        Rectangle {
-            visible: pointCount > 0
-            anchors.bottom: inputPanel.top
-            anchors.bottomMargin: Theme.paddingMedium
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: undoLabel.width + Theme.paddingLarge * 2
-            height: Theme.itemSizeSmall
-            radius: Theme.paddingSmall
-            color: Theme.highlightBackgroundColor
-            opacity: 0.9
-
-            Label {
-                id: undoLabel
-                anchors.centerIn: parent
-                text: "Undo"
-                color: Theme.primaryColor
-                font.pixelSize: Theme.fontSizeMedium
-            }
-
-            MouseArea {
+            MapPageBase {
+                id: map
                 anchors.fill: parent
-                onClicked: undoPoint()
+                pageTitle: ""
+                allowPlacement: true
+                showUndo: true
+                placedPoints: coursePoints
+
+                onPointPlaced: addPoint(lat, lon)
+                onUndoRequested: undoPoint()
+            }
+
+            // Course overlay
+            Canvas {
+                id: courseCanvas
+                anchors.fill: parent
+                renderStrategy: Canvas.Cooperative
+
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+
+                    if (coursePoints.length === 0) return
+
+                    // Draw line connecting points
+                    if (coursePoints.length >= 2) {
+                        ctx.beginPath()
+                        var firstPixel = map.latLonToPixel(coursePoints[0].lat, coursePoints[0].lon)
+                        ctx.moveTo(firstPixel.x, firstPixel.y)
+
+                        for (var i = 1; i < coursePoints.length; i++) {
+                            var pixel = map.latLonToPixel(coursePoints[i].lat, coursePoints[i].lon)
+                            ctx.lineTo(pixel.x, pixel.y)
+                        }
+
+                        ctx.strokeStyle = Theme.highlightColor
+                        ctx.lineWidth = 4
+                        ctx.lineCap = "round"
+                        ctx.lineJoin = "round"
+                        ctx.stroke()
+                    }
+
+                    // Draw points
+                    for (var j = 0; j < coursePoints.length; j++) {
+                        var pt = coursePoints[j]
+                        var px = map.latLonToPixel(pt.lat, pt.lon)
+
+                        ctx.beginPath()
+                        ctx.arc(px.x, px.y, 7, 0, Math.PI * 2)
+                        ctx.fillStyle = Theme.highlightColor
+                        ctx.fill()
+                        ctx.strokeStyle = "#ffffff"
+                        ctx.lineWidth = 2
+                        ctx.stroke()
+
+                        // Draw point number
+                        ctx.fillStyle = "#ffffff"
+                        ctx.font = "bold 10px sans-serif"
+                        ctx.textAlign = "center"
+                        ctx.textBaseline = "middle"
+                        ctx.fillText((j + 1).toString(), px.x, px.y)
+                    }
+                }
+
+                Connections {
+                    target: map
+                    function onCenterLatChanged() { courseCanvas.requestPaint() }
+                    function onCenterLonChanged() { courseCanvas.requestPaint() }
+                    function onZoomLevelChanged() { courseCanvas.requestPaint() }
+                }
             }
         }
 

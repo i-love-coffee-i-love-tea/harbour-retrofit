@@ -1,6 +1,5 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
-import MapboxMap 1.0
 
 Page {
     id: newLocationPage
@@ -13,38 +12,14 @@ Page {
         placedLat = lat
         placedLon = lon
         hasPlacedPin = true
-
-        var geojson = JSON.stringify({
-            "type": "Feature",
-            "properties": {},
-            "geometry": {"type": "Point", "coordinates": [lon, lat]}
-        })
-
-        if (map.querySourceExists("pin")) {
-            map.updateSource("pin", {"type": "geojson", "data": geojson})
-        } else {
-            map.addSource("pin", {"type": "geojson", "data": geojson})
-            map.addLayer("pin-marker", {
-                "type": "circle",
-                "source": "pin",
-                "paint": {
-                    "circle-color": "#ff4444",
-                    "circle-radius": 10,
-                    "circle-stroke-color": "#ffffff",
-                    "circle-stroke-width": 3
-                }
-            })
-        }
+        pinCanvas.requestPaint()
     }
 
     function removePin() {
         hasPlacedPin = false
         placedLat = 0
         placedLon = 0
-        if (map.querySourceExists("pin")) {
-            map.removeLayer("pin-marker")
-            map.removeSource("pin")
-        }
+        pinCanvas.requestPaint()
     }
 
     function saveLocation() {
@@ -66,55 +41,63 @@ Page {
             description: hasPlacedPin ? placedLat.toFixed(6) + ", " + placedLon.toFixed(6) : "Tap map to place"
         }
 
-        MapboxMap {
-            id: map
+        Item {
+            id: mapArea
             anchors.top: header.bottom
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: inputPanel.top
 
-            center: QtPositioning.coordinate(52.52, 13.405)
-            zoomLevel: 12.0
-            minimumZoomLevel: 2.0
-            maximumZoomLevel: 19.0
-
-            styleUrl: "https://demotiles.maplibre.org/style.json"
-            cacheDatabaseDefaultPath: true
-
-            MapboxMapGestureArea {
-                id: gestureArea
-                map: map
-                activeClickedGeo: true
-
-                onClickedGeo: {
-                    placePin(geocoordinate.latitude, geocoordinate.longitude)
-                }
-            }
-        }
-
-        // Undo button
-        Rectangle {
-            visible: hasPlacedPin
-            anchors.bottom: inputPanel.top
-            anchors.bottomMargin: Theme.paddingMedium
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: undoLabel.width + Theme.paddingLarge * 2
-            height: Theme.itemSizeSmall
-            radius: Theme.paddingSmall
-            color: Theme.highlightBackgroundColor
-            opacity: 0.9
-
-            Label {
-                id: undoLabel
-                anchors.centerIn: parent
-                text: "Undo"
-                color: Theme.primaryColor
-                font.pixelSize: Theme.fontSizeMedium
-            }
-
-            MouseArea {
+            MapPageBase {
+                id: map
                 anchors.fill: parent
-                onClicked: removePin()
+                pageTitle: ""
+                allowPlacement: true
+                showUndo: true
+                placedPoints: hasPlacedPin ? [{"lat": placedLat, "lon": placedLon}] : []
+
+                onPointPlaced: placePin(lat, lon)
+                onUndoRequested: removePin()
+            }
+
+            // Pin overlay
+            Canvas {
+                id: pinCanvas
+                anchors.fill: parent
+                renderStrategy: Canvas.Cooperative
+
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+
+                    if (!hasPlacedPin) return
+
+                    var pixel = map.latLonToPixel(placedLat, placedLon)
+
+                    // Draw pin
+                    ctx.beginPath()
+                    ctx.arc(pixel.x, pixel.y - 10, 10, 0, Math.PI * 2)
+                    ctx.fillStyle = "#ff4444"
+                    ctx.fill()
+                    ctx.strokeStyle = "#ffffff"
+                    ctx.lineWidth = 3
+                    ctx.stroke()
+
+                    // Draw pin point
+                    ctx.beginPath()
+                    ctx.moveTo(pixel.x - 6, pixel.y - 2)
+                    ctx.lineTo(pixel.x, pixel.y + 8)
+                    ctx.lineTo(pixel.x + 6, pixel.y - 2)
+                    ctx.fillStyle = "#ff4444"
+                    ctx.fill()
+                }
+
+                Connections {
+                    target: map
+                    function onCenterLatChanged() { pinCanvas.requestPaint() }
+                    function onCenterLonChanged() { pinCanvas.requestPaint() }
+                    function onZoomLevelChanged() { pinCanvas.requestPaint() }
+                }
             }
         }
 

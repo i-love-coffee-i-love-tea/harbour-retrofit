@@ -1,12 +1,12 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
-import MapboxMap 1.0
 
 Page {
     id: activityMapPage
 
     property int activityIndex
-    property string colorBy: "speed"  // speed, hr, elevation, temperature
+    property string colorBy: "speed"
+    property var activityPoints: []
 
     // Color scale
     property var colorStops: {
@@ -32,66 +32,56 @@ Page {
         return v.toFixed(0)
     }
 
-    function buildGeoJson(points) {
-        var features = []
-        for (var i = 0; i < points.length - 1; i++) {
-            var p1 = points[i]
-            var p2 = points[i + 1]
-            var props = {
-                "speed": p1.speed,
-                "hr": p1.hr,
-                "elevation": p1.elevation,
-                "temperature": p1.temperature
-            }
-            features.push({
-                "type": "Feature",
-                "properties": props,
-                "geometry": {
-                    "type": "LineString",
-                    "coordinates": [[p1.lon, p1.lat], [p2.lon, p2.lat]]
-                }
-            })
-        }
-        return JSON.stringify({"type": "FeatureCollection", "features": features})
-    }
-
-    function buildColorExpression() {
+    function getColorForValue(value) {
         var stops = colorStops
-        var expr = ["interpolate", ["linear"], ["get", colorBy]]
-        for (var i = 0; i < stops.length; i++) {
-            expr.push(stops[i][0])
-            expr.push(stops[i][1])
+        if (value <= stops[0][0]) return stops[0][1]
+        if (value >= stops[stops.length - 1][0]) return stops[stops.length - 1][1]
+
+        for (var i = 0; i < stops.length - 1; i++) {
+            if (value >= stops[i][0] && value <= stops[i + 1][0]) {
+                var t = (value - stops[i][0]) / (stops[i + 1][0] - stops[i][0])
+                return interpolateColor(stops[i][1], stops[i + 1][1], t)
+            }
         }
-        return expr
+        return stops[0][1]
     }
 
-    function loadTrack() {
-        var points = bridge.activity_points(activityIndex)
-        if (points.length < 2) return
+    function interpolateColor(color1, color2, t) {
+        var r1 = parseInt(color1.substr(1, 2), 16)
+        var g1 = parseInt(color1.substr(3, 2), 16)
+        var b1 = parseInt(color1.substr(5, 2), 16)
+        var r2 = parseInt(color2.substr(1, 2), 16)
+        var g2 = parseInt(color2.substr(3, 2), 16)
+        var b2 = parseInt(color2.substr(5, 2), 16)
 
-        var geojson = buildGeoJson(points)
-        map.addSource("track", {"type": "geojson", "data": geojson})
-        map.addLayer("track-line", {
-            "type": "line",
-            "source": "track",
-            "layout": {"line-join": "round", "line-cap": "round"},
-            "paint": {"line-color": "#00ff00", "line-width": 3}
-        })
-        map.setPaintProperty("track-line", "line-color", buildColorExpression())
+        var r = Math.round(r1 + (r2 - r1) * t)
+        var g = Math.round(g1 + (g2 - g1) * t)
+        var b = Math.round(b1 + (b2 - b1) * t)
 
-        // Fit to track bounds
-        var coords = []
-        for (var i = 0; i < points.length; i++) {
-            coords.push(QtPositioning.coordinate(points[i].lat, points[i].lon))
+        return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)
+    }
+
+    function getPointValue(point) {
+        if (colorBy === "speed") return point.speed
+        if (colorBy === "hr") return point.hr
+        if (colorBy === "elevation") return point.elevation
+        if (colorBy === "temperature") return point.temperature
+        return 0
+    }
+
+    function loadActivity() {
+        activityPoints = bridge.activity_points(activityIndex)
+        if (activityPoints.length > 0) {
+            var coords = []
+            for (var i = 0; i < activityPoints.length; i++) {
+                coords.push(QtPositioning.coordinate(activityPoints[i].lat, activityPoints[i].lon))
+            }
+            map.fitToCoordinates(coords)
         }
-        map.fitView(coords)
+        trackCanvas.requestPaint()
     }
 
-    function updateColorBy() {
-        map.setPaintProperty("track-line", "line-color", buildColorExpression())
-    }
-
-    Component.onCompleted: loadTrack()
+    Component.onCompleted: loadActivity()
 
     SilicaFlickable {
         anchors.fill: parent
@@ -106,20 +96,65 @@ Page {
             }
         }
 
-        MapboxMap {
-            id: map
+        // Map with track overlay
+        Item {
+            id: mapArea
             anchors.top: header.bottom
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: colorSelector.top
 
-            center: QtPositioning.coordinate(52.52, 13.405)
-            zoomLevel: 12.0
-            minimumZoomLevel: 2.0
-            maximumZoomLevel: 19.0
+            MapPageBase {
+                id: map
+                anchors.fill: parent
+                pageTitle: ""
+                allowPlacement: false
+                showUndo: false
 
-            styleUrl: "https://demotiles.maplibre.org/style.json"
-            cacheDatabaseDefaultPath: true
+                onMapClicked: {
+                    // Could show point details here
+                }
+            }
+
+            // Track overlay canvas
+            Canvas {
+                id: trackCanvas
+                anchors.fill: parent
+                renderStrategy: Canvas.Cooperative
+
+                onPaint: {
+                    if (activityPoints.length < 2) return
+
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    ctx.lineWidth = 4
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+
+                    for (var i = 0; i < activityPoints.length - 1; i++) {
+                        var p1 = activityPoints[i]
+                        var p2 = activityPoints[i + 1]
+
+                        var pixel1 = map.latLonToPixel(p1.lat, p1.lon)
+                        var pixel2 = map.latLonToPixel(p2.lat, p2.lon)
+
+                        var value = getPointValue(p1)
+                        ctx.strokeStyle = getColorForValue(value)
+
+                        ctx.beginPath()
+                        ctx.moveTo(pixel1.x, pixel1.y)
+                        ctx.lineTo(pixel2.x, pixel2.y)
+                        ctx.stroke()
+                    }
+                }
+
+                Connections {
+                    target: map
+                    function onCenterLatChanged() { trackCanvas.requestPaint() }
+                    function onCenterLonChanged() { trackCanvas.requestPaint() }
+                    function onZoomLevelChanged() { trackCanvas.requestPaint() }
+                }
+            }
         }
 
         // Color-by selector
@@ -162,7 +197,7 @@ Page {
                             anchors.fill: parent
                             onClicked: {
                                 colorBy = modelData.key
-                                updateColorBy()
+                                trackCanvas.requestPaint()
                             }
                         }
                     }
@@ -194,7 +229,6 @@ Page {
                     anchors.right: parent.right
                 }
 
-                // Color gradient bar
                 Rectangle {
                     width: 20
                     height: 80
