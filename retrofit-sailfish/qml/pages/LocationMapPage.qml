@@ -1,6 +1,5 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
-import MapboxMap 1.0
 
 Page {
     id: locationMapPage
@@ -8,58 +7,19 @@ Page {
     property var locationCoords: []
 
     function loadLocations() {
-        var coords = bridge.all_location_coords()
-        locationCoords = coords
-        if (coords.length === 0) return
-
-        // Build GeoJSON for all locations
-        var features = []
-        for (var i = 0; i < coords.length; i++) {
-            features.push({
-                "type": "Feature",
-                "properties": {"name": coords[i].name, "index": i},
-                "geometry": {"type": "Point", "coordinates": [coords[i].lon, coords[i].lat]}
-            })
-        }
-        var geojson = JSON.stringify({"type": "FeatureCollection", "features": features})
-
-        map.addSource("locations", {"type": "geojson", "data": geojson})
-        map.addLayer("location-circles", {
-            "type": "circle",
-            "source": "locations",
-            "paint": {
-                "circle-color": Theme.highlightColor,
-                "circle-radius": 8,
-                "circle-stroke-color": Theme.primaryColor,
-                "circle-stroke-width": 2
+        locationCoords = bridge.all_location_coords()
+        if (locationCoords.length > 0) {
+            var coords = []
+            for (var i = 0; i < locationCoords.length; i++) {
+                coords.push(QtPositioning.coordinate(locationCoords[i].lat, locationCoords[i].lon))
             }
-        })
-        map.addLayer("location-labels", {
-            "type": "symbol",
-            "source": "locations",
-            "layout": {
-                "text-field": ["get", "name"],
-                "text-size": 11,
-                "text-offset": [0, 1.5],
-                "text-anchor": "top"
-            },
-            "paint": {
-                "text-color": Theme.primaryColor,
-                "text-halo-color": Theme.overlayBackgroundColor,
-                "text-halo-width": 1
-            }
-        })
-
-        // Fit to show all locations
-        var fitCoords = []
-        for (var j = 0; j < coords.length; j++) {
-            fitCoords.push(QtPositioning.coordinate(coords[j].lat, coords[j].lon))
+            map.fitToCoordinates(coords)
         }
-        map.fitView(fitCoords)
+        markersCanvas.requestPaint()
     }
 
     function findNearestLocation(lat, lon) {
-        var threshold = 0.005 // ~500m threshold for tap detection
+        var threshold = 0.005
         var bestIdx = -1
         var bestDist = threshold
         for (var i = 0; i < locationCoords.length; i++) {
@@ -86,28 +46,22 @@ Page {
             description: locationCoords.length + " locations"
         }
 
-        MapboxMap {
-            id: map
+        Item {
+            id: mapArea
             anchors.top: header.bottom
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
 
-            center: QtPositioning.coordinate(52.52, 13.405)
-            zoomLevel: 10.0
-            minimumZoomLevel: 2.0
-            maximumZoomLevel: 19.0
+            MapPageBase {
+                id: map
+                anchors.fill: parent
+                pageTitle: ""
+                allowPlacement: false
+                showUndo: false
 
-            styleUrl: "https://demotiles.maplibre.org/style.json"
-            cacheDatabaseDefaultPath: true
-
-            MapboxMapGestureArea {
-                id: gestureArea
-                map: map
-                activeClickedGeo: true
-
-                onClickedGeo: {
-                    var idx = findNearestLocation(geocoordinate.latitude, geocoordinate.longitude)
+                onMapClicked: {
+                    var idx = findNearestLocation(lat, lon)
                     if (idx >= 0) {
                         var details = bridge.location_details(idx)
                         pageStack.push(Qt.resolvedUrl("LocationDetailPage.qml"), {
@@ -118,6 +72,47 @@ Page {
                             locationElevation: details.elevation || 0
                         })
                     }
+                }
+            }
+
+            // Markers overlay
+            Canvas {
+                id: markersCanvas
+                anchors.fill: parent
+                renderStrategy: Canvas.Cooperative
+
+                onPaint: {
+                    if (locationCoords.length === 0) return
+
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+
+                    for (var i = 0; i < locationCoords.length; i++) {
+                        var loc = locationCoords[i]
+                        var pixel = map.latLonToPixel(loc.lat, loc.lon)
+
+                        // Draw marker circle
+                        ctx.beginPath()
+                        ctx.arc(pixel.x, pixel.y, 8, 0, Math.PI * 2)
+                        ctx.fillStyle = Theme.highlightColor
+                        ctx.fill()
+                        ctx.strokeStyle = Theme.primaryColor
+                        ctx.lineWidth = 2
+                        ctx.stroke()
+
+                        // Draw label
+                        ctx.fillStyle = Theme.primaryColor
+                        ctx.font = "11px sans-serif"
+                        ctx.textAlign = "center"
+                        ctx.fillText(loc.name, pixel.x, pixel.y + 20)
+                    }
+                }
+
+                Connections {
+                    target: map
+                    function onCenterLatChanged() { markersCanvas.requestPaint() }
+                    function onCenterLonChanged() { markersCanvas.requestPaint() }
+                    function onZoomLevelChanged() { markersCanvas.requestPaint() }
                 }
             }
         }
