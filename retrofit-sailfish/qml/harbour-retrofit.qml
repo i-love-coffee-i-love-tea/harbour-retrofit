@@ -27,6 +27,9 @@ ApplicationWindow {
             if (watch_connected) {
                 notification.text = "Watch connected: " + watch_mount_path
                 notification.show()
+                if (bridge.auto_sync_from_watch) {
+                    bridge.sync_from_watch()
+                }
             }
         }
     }

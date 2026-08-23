@@ -10,8 +10,30 @@ Page {
 
         PullDownMenu {
             MenuItem {
+                text: "About"
+                onClicked: pageStack.push(Qt.resolvedUrl("AboutPage.qml"))
+            }
+            MenuItem {
                 text: "Settings"
                 onClicked: pageStack.push(Qt.resolvedUrl("SettingsPage.qml"))
+            }
+            MenuItem {
+                text: "New Course"
+                onClicked: pageStack.push(Qt.resolvedUrl("NewCoursePage.qml"))
+            }
+            MenuItem {
+                text: "Add Location"
+                onClicked: pageStack.push(Qt.resolvedUrl("NewLocationPage.qml"))
+            }
+            MenuItem {
+                text: "Map View"
+                enabled: bridge.locations_count > 0
+                onClicked: pageStack.push(Qt.resolvedUrl("LocationMapPage.qml"))
+            }
+            MenuItem {
+                text: "Activities"
+                enabled: bridge.watch_connected
+                onClicked: pageStack.push(Qt.resolvedUrl("ActivityPage.qml"))
             }
             MenuItem {
                 text: "Sync from Watch"
