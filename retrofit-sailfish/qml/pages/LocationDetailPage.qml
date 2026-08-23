@@ -53,6 +53,47 @@ Page {
                 label: "Index"
                 value: locationIndex.toString()
             }
+
+            Item { width: 1; height: Theme.paddingMedium }
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: Theme.paddingLarge
+
+                Button {
+                    text: "Show on Map"
+                    onClicked: {
+                        pageStack.push(Qt.resolvedUrl("LocationMapPage.qml"))
+                    }
+                }
+
+                Button {
+                    text: "Copy Coordinates"
+                    onClicked: {
+                        Clipboard.text = locationLat.toFixed(6) + ", " + locationLon.toFixed(6)
+                        notification.text = "Coordinates copied"
+                        notification.show()
+                    }
+                }
+            }
+
+            Item { width: 1; height: Theme.paddingMedium }
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: Theme.paddingLarge
+
+                Button {
+                    text: "Copy All"
+                    onClicked: {
+                        Clipboard.text = locationName + "\n" +
+                            locationLat.toFixed(6) + ", " + locationLon.toFixed(6) + "\n" +
+                            "Elevation: " + locationElevation.toFixed(1) + " m"
+                        notification.text = "Location copied"
+                        notification.show()
+                    }
+                }
+            }
         }
     }
 

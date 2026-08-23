@@ -7,5 +7,6 @@
 # x-sailjail-long-description = Manage Garmin FIT files
 
 ### PERMISSIONS
-include /etc/sailjail/permissions/RemovableMedia.permission
-include /etc/sailjail/permissions/UserDirs.permission
+# x-sailjail-permission = Privileged
+# x-sailjail-permission = RemovableMedia
+# x-sailjail-permission = UserDirs

@@ -7,6 +7,7 @@ License:    MIT
 URL:        https://github.com/gobuki/retrofit
 Source0:    %{name}-%{version}.tar.bz2
 Requires:   sailfishsilica-qt5 >= 0.10.9
+Requires:   mapbox-gl-qml
 BuildRequires:  pkgconfig(sailfishapp) >= 1.0.2
 BuildRequires:  pkgconfig(Qt5Core)
 BuildRequires:  pkgconfig(Qt5Qml)
@@ -66,6 +67,11 @@ X-Nemo-Application-Type=silica-qt5
 Icon=%{name}
 Exec=%{name}
 Name=RetroFIT
+
+[X-Sailjail]
+Permissions=RemovableMedia
+OrganizationName=org.gobuki
+ApplicationName=harbour-retrofit
 EOF
 
 mkdir -p %{buildroot}%{_datadir}/mapplauncherd/privileges.d

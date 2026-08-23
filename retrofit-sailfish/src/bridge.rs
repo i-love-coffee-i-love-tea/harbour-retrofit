@@ -1,11 +1,12 @@
 use qmetaobject::*;
+use retrofit_core::convert::ActivityPoint;
 use retrofit_core::course::CoursePoint;
 use retrofit_core::gpx::{read_gpx, write_gpx};
 use retrofit_core::location::{encode_locations, parse_locations, LocationRecord};
 use std::path::PathBuf;
 
 /// QML bridge exposing RetroFIT functionality to the UI.
-#[derive(QObject, Default)]
+#[derive(QObject)]
 pub struct RetrofitBridge {
     base: qt_base_class!(trait QObject),
 
@@ -14,16 +15,82 @@ pub struct RetrofitBridge {
     watch_mount_path: qt_property!(String; READ watch_mount_path NOTIFY watch_changed),
     locations_count: qt_property!(i32; READ locations_count NOTIFY data_changed),
     courses_count: qt_property!(i32; READ courses_count NOTIFY data_changed),
+    activity_count: qt_property!(i32; READ activity_count NOTIFY data_changed),
+    auto_sync_from_watch: qt_property!(bool; READ auto_sync_from_watch WRITE set_auto_sync_from_watch NOTIFY auto_sync_from_watch_changed),
 
     // Signals
     watch_changed: qt_signal!(),
     data_changed: qt_signal!(),
     error_occurred: qt_signal!(message: String),
+    auto_sync_from_watch_changed: qt_signal!(),
+
+    // Methods exposed to QML
+    check_watch: qt_method!(fn(&mut self)),
+    load_locations: qt_method!(fn(&mut self, path: String) -> bool),
+    save_locations: qt_method!(fn(&self, path: String) -> bool),
+    export_locations_gpx: qt_method!(fn(&self, path: String) -> bool),
+    import_locations_gpx: qt_method!(fn(&mut self, path: String) -> bool),
+    location_names: qt_method!(fn(&self) -> QVariantList),
+    location_details: qt_method!(fn(&self, index: i32) -> QVariantMap),
+    add_location: qt_method!(fn(&mut self, name: String, lat: f64, lon: f64, elevation: i32)),
+    remove_location: qt_method!(fn(&mut self, index: i32)),
+    sync_from_watch: qt_method!(fn(&mut self) -> bool),
+    sync_to_watch: qt_method!(fn(&self) -> bool),
+    load_activities: qt_method!(fn(&mut self) -> bool),
+    activity_summary: qt_method!(fn(&self, index: i32) -> QVariantMap),
+    activity_points: qt_method!(fn(&self, index: i32) -> QVariantList),
+    course_details: qt_method!(fn(&self, index: i32) -> QVariantMap),
+    all_location_coords: qt_method!(fn(&self) -> QVariantList),
+    add_course: qt_method!(fn(&mut self, name: String, points: QVariantList) -> bool),
 
     // Internal state
     locations: Vec<LocationRecord>,
     courses: Vec<(String, Vec<CoursePoint>)>,
+    activities: Vec<retrofit_core::convert::ActivitySummary>,
+    activity_points_cache: Vec<Vec<ActivityPoint>>,
     mount_path: Option<PathBuf>,
+    auto_sync_from_watch_enabled: bool,
+}
+
+impl Default for RetrofitBridge {
+    fn default() -> Self {
+        Self {
+            base: Default::default(),
+            watch_connected: Default::default(),
+            watch_mount_path: Default::default(),
+            locations_count: Default::default(),
+            courses_count: Default::default(),
+            activity_count: Default::default(),
+            auto_sync_from_watch: Default::default(),
+            watch_changed: Default::default(),
+            data_changed: Default::default(),
+            error_occurred: Default::default(),
+            auto_sync_from_watch_changed: Default::default(),
+            check_watch: Default::default(),
+            load_locations: Default::default(),
+            save_locations: Default::default(),
+            export_locations_gpx: Default::default(),
+            import_locations_gpx: Default::default(),
+            location_names: Default::default(),
+            location_details: Default::default(),
+            add_location: Default::default(),
+            remove_location: Default::default(),
+            sync_from_watch: Default::default(),
+            sync_to_watch: Default::default(),
+            load_activities: Default::default(),
+            activity_summary: Default::default(),
+            activity_points: Default::default(),
+            course_details: Default::default(),
+            all_location_coords: Default::default(),
+            add_course: Default::default(),
+            locations: Default::default(),
+            courses: Default::default(),
+            activities: Default::default(),
+            activity_points_cache: Default::default(),
+            mount_path: Default::default(),
+            auto_sync_from_watch_enabled: true,
+        }
+    }
 }
 
 impl RetrofitBridge {
@@ -46,15 +113,34 @@ impl RetrofitBridge {
         self.courses.len() as i32
     }
 
+    fn auto_sync_from_watch(&self) -> bool {
+        self.auto_sync_from_watch_enabled
+    }
+
+    fn set_auto_sync_from_watch(&mut self, enabled: bool) {
+        if self.auto_sync_from_watch_enabled != enabled {
+            self.auto_sync_from_watch_enabled = enabled;
+            self.auto_sync_from_watch_changed();
+        }
+    }
+
     /// Check for connected Garmin watch via USB.
     fn check_watch(&mut self) {
         match crate::mount::find_garmin_mount() {
             Some(path) => {
-                self.mount_path = Some(path);
-                self.watch_changed();
+                eprintln!("[bridge] check_watch: found mount at {}, current state: {}", 
+                    path.display(), self.mount_path.is_some());
+                if self.mount_path.is_none() {
+                    eprintln!("[bridge] check_watch: transitioning to connected");
+                    self.mount_path = Some(path);
+                    self.watch_changed();
+                }
             }
             None => {
+                eprintln!("[bridge] check_watch: no mount found, current state: {}", 
+                    self.mount_path.is_some());
                 if self.mount_path.is_some() {
+                    eprintln!("[bridge] check_watch: transitioning to disconnected");
                     self.mount_path = None;
                     self.watch_changed();
                 }
@@ -216,5 +302,174 @@ impl RetrofitBridge {
             self.error_occurred("Watch not connected".to_string());
             false
         }
+    }
+
+    /// Load activity files from watch (GARMIN/Activity/*.fit).
+    fn load_activities(&mut self) -> bool {
+        if let Some(ref mount) = self.mount_path {
+            let activity_dir = mount.join("GARMIN").join("ACTIVITY");
+            eprintln!("[bridge] load_activities: checking {}", activity_dir.display());
+            if !activity_dir.exists() {
+                eprintln!("[bridge] load_activities: directory does not exist");
+                self.error_occurred("Activity directory not found on watch".to_string());
+                return false;
+            }
+
+            self.activities.clear();
+            self.activity_points_cache.clear();
+            match std::fs::read_dir(&activity_dir) {
+                Ok(entries) => {
+                    let mut fit_files = Vec::new();
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
+                            fit_files.push(path);
+                        }
+                    }
+                    eprintln!("[bridge] load_activities: found {} .fit files", fit_files.len());
+
+                    for path in fit_files {
+                        eprintln!("[bridge] load_activities: parsing {}", path.display());
+                        match std::fs::read(&path) {
+                            Ok(data) => {
+                                match retrofit_core::convert::parse_activity(&data) {
+                                    Ok((points, laps)) => {
+                                        let filename = path
+                                            .file_name()
+                                            .map(|f| f.to_string_lossy().to_string())
+                                            .unwrap_or_default();
+                                        let summary = retrofit_core::convert::summarize_activity(
+                                            &filename, &points, &laps,
+                                        );
+                                        eprintln!("[bridge] load_activities: loaded {} ({} points, {} laps)", 
+                                            filename, points.len(), laps.len());
+                                        self.activities.push(summary);
+                                        self.activity_points_cache.push(points);
+                                    }
+                                    Err(e) => {
+                                        eprintln!("[bridge] Failed to parse {}: {}", path.display(), e);
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("[bridge] Failed to read {}: {}", path.display(), e);
+                            }
+                        }
+                    }
+                    // Sort by start time, newest first (keep points cache in sync)
+                    let mut paired: Vec<_> = self.activities.drain(..)
+                        .zip(self.activity_points_cache.drain(..))
+                        .collect();
+                    paired.sort_by(|a, b| b.0.start_time_unix.cmp(&a.0.start_time_unix));
+                    for (summary, points) in paired {
+                        self.activities.push(summary);
+                        self.activity_points_cache.push(points);
+                    }
+                    self.data_changed();
+                    true
+                }
+                Err(e) => {
+                    self.error_occurred(format!("Failed to read activity directory: {}", e));
+                    false
+                }
+            }
+        } else {
+            self.error_occurred("Watch not connected".to_string());
+            false
+        }
+    }
+
+    /// Get number of loaded activities.
+    fn activity_count(&self) -> i32 {
+        self.activities.len() as i32
+    }
+
+    /// Get activity summary as a QVariantMap for QML.
+    fn activity_summary(&self, index: i32) -> QVariantMap {
+        let mut map = QVariantMap::default();
+        if let Some(act) = self.activities.get(index as usize) {
+            map.insert("filename".into(), act.filename.to_qvariant());
+            map.insert("start_time".into(), (act.start_time_unix as f64).to_qvariant());
+            map.insert("duration_s".into(), act.duration_s.to_qvariant());
+            map.insert("distance_m".into(), act.distance_m.to_qvariant());
+            map.insert("avg_speed_ms".into(), act.avg_speed_ms.to_qvariant());
+            map.insert("max_speed_ms".into(), act.max_speed_ms.to_qvariant());
+            map.insert("avg_hr".into(), act.avg_heart_rate.unwrap_or(0.0).to_qvariant());
+            map.insert("max_hr".into(), act.max_heart_rate.map(|h| h as f64).unwrap_or(0.0).to_qvariant());
+            map.insert("elevation_gain".into(), act.elevation_gain_m.to_qvariant());
+            map.insert("elevation_loss".into(), act.elevation_loss_m.to_qvariant());
+            map.insert("lap_count".into(), (act.lap_count as i32).to_qvariant());
+        }
+        map
+    }
+
+    /// Get activity track points as a QVariantList for map rendering.
+    fn activity_points(&self, index: i32) -> QVariantList {
+        let mut list = QVariantList::default();
+        if let Some(points) = self.activity_points_cache.get(index as usize) {
+            for p in points {
+                let mut map = QVariantMap::default();
+                map.insert("lat".into(), p.lat_deg.to_qvariant());
+                map.insert("lon".into(), p.lon_deg.to_qvariant());
+                map.insert("speed".into(), p.speed.unwrap_or(0.0).to_qvariant());
+                map.insert("hr".into(), (p.heart_rate.unwrap_or(0) as f64).to_qvariant());
+                map.insert("elevation".into(), p.elevation_m.unwrap_or(0.0).to_qvariant());
+                map.insert("temperature".into(), (p.temperature.unwrap_or(0) as f64).to_qvariant());
+                list.push(map.to_qvariant());
+            }
+        }
+        list
+    }
+
+    /// Get course details as a QVariantMap for QML.
+    fn course_details(&self, index: i32) -> QVariantMap {
+        let mut map = QVariantMap::default();
+        if let Some((name, points)) = self.courses.get(index as usize) {
+            map.insert("name".into(), name.to_qvariant());
+            let mut pts = QVariantList::default();
+            for p in points {
+                let mut m = QVariantMap::default();
+                m.insert("lat".into(), p.lat_deg.to_qvariant());
+                m.insert("lon".into(), p.lon_deg.to_qvariant());
+                pts.push(m.to_qvariant());
+            }
+            map.insert("points".into(), pts.to_qvariant());
+        }
+        map
+    }
+
+    /// Get all location coordinates for map overview.
+    fn all_location_coords(&self) -> QVariantList {
+        let mut list = QVariantList::default();
+        for loc in &self.locations {
+            let mut map = QVariantMap::default();
+            map.insert("name".into(), loc.name.to_qvariant());
+            map.insert("lat".into(), loc.lat_deg.to_qvariant());
+            map.insert("lon".into(), loc.lon_deg.to_qvariant());
+            list.push(map.to_qvariant());
+        }
+        list
+    }
+
+    /// Add a new course from map-placed points.
+    fn add_course(&mut self, name: String, points: QVariantList) -> bool {
+        let mut course_points = Vec::new();
+        for (i, pt) in points.iter().enumerate() {
+            let map = pt.to_qvariantmap();
+            let lat = f64::from_qvariant(map.value("lat".into(), QVariant::default()))
+                .unwrap_or(0.0);
+            let lon = f64::from_qvariant(map.value("lon".into(), QVariant::default()))
+                .unwrap_or(0.0);
+            course_points.push(CoursePoint {
+                name: format!("WP{}", i + 1),
+                lat_deg: lat,
+                lon_deg: lon,
+                timestamp_unix: 0,
+                distance_m: 0,
+            });
+        }
+        self.courses.push((name, course_points));
+        self.data_changed();
+        true
     }
 }

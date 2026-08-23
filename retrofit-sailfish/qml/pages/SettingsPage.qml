@@ -32,29 +32,17 @@ Page {
                 value: bridge.watch_mount_path || "N/A"
             }
 
+            TextSwitch {
+                text: "Auto-sync from watch"
+                description: "Automatically load locations when watch is connected"
+                checked: bridge.auto_sync_from_watch
+                onCheckedChanged: bridge.auto_sync_from_watch = checked
+            }
+
             Button {
                 text: "Check for Watch"
                 anchors.horizontalCenter: parent.horizontalCenter
                 onClicked: bridge.check_watch()
-            }
-
-            SectionHeader {
-                text: "About"
-            }
-
-            DetailItem {
-                label: "Version"
-                value: "0.1.0"
-            }
-
-            DetailItem {
-                label: "FIT Library"
-                value: "RetroFIT"
-            }
-
-            DetailItem {
-                label: "Author"
-                value: "Steffen Kremsler"
             }
         }
     }

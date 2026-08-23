@@ -5,7 +5,6 @@
 use crate::fit::message::DataMessage;
 use crate::fit::parser::{parse_fit, FitParserCallback};
 use crate::fit::profile::{lap_fields, mesg_num, record_fields};
-use crate::fit::types::FitValue;
 use crate::fit_util;
 use crate::gpx::{GpxFile, GpxMetadata, Track, TrackPoint, TrackSegment, Waypoint};
 
@@ -32,6 +31,96 @@ pub struct LapMarker {
     pub end_lon_deg: f64,
     pub start_time_unix: u64,
     pub total_elapsed_time_s: f64,
+}
+
+/// Summary statistics for an activity.
+#[derive(Debug, Clone)]
+pub struct ActivitySummary {
+    pub filename: String,
+    pub start_time_unix: u64,
+    pub duration_s: f64,
+    pub distance_m: f64,
+    pub avg_speed_ms: f64,
+    pub max_speed_ms: f64,
+    pub avg_heart_rate: Option<f64>,
+    pub max_heart_rate: Option<u8>,
+    pub elevation_gain_m: f64,
+    pub elevation_loss_m: f64,
+    pub lap_count: usize,
+}
+
+/// Compute summary statistics from parsed activity data.
+pub fn summarize_activity(
+    filename: &str,
+    points: &[ActivityPoint],
+    laps: &[LapMarker],
+) -> ActivitySummary {
+    let start_time_unix = points
+        .first()
+        .and_then(|p| p.timestamp_unix)
+        .unwrap_or(0);
+
+    let duration_s = if laps.is_empty() {
+        points
+            .last()
+            .and_then(|p| p.timestamp_unix)
+            .unwrap_or(0)
+            .saturating_sub(start_time_unix) as f64
+    } else {
+        laps.iter().map(|l| l.total_elapsed_time_s).sum()
+    };
+
+    let distance_m = points
+        .last()
+        .and_then(|p| p.distance_m)
+        .unwrap_or(0.0);
+
+    let speeds: Vec<f64> = points.iter().filter_map(|p| p.speed).collect();
+    let avg_speed_ms = if speeds.is_empty() {
+        0.0
+    } else {
+        speeds.iter().sum::<f64>() / speeds.len() as f64
+    };
+    let max_speed_ms = speeds.iter().cloned().fold(0.0f64, f64::max);
+
+    let heart_rates: Vec<u8> = points.iter().filter_map(|p| p.heart_rate).collect();
+    let avg_heart_rate = if heart_rates.is_empty() {
+        None
+    } else {
+        Some(heart_rates.iter().map(|&h| h as f64).sum::<f64>() / heart_rates.len() as f64)
+    };
+    let max_heart_rate = heart_rates.iter().cloned().max();
+
+    let mut elevation_gain_m = 0.0;
+    let mut elevation_loss_m = 0.0;
+    let mut prev_ele: Option<f64> = None;
+    for p in points {
+        if let Some(ele) = p.elevation_m {
+            if let Some(prev) = prev_ele {
+                let diff = ele - prev;
+                if diff > 0.0 {
+                    elevation_gain_m += diff;
+                } else {
+                    elevation_loss_m += -diff;
+                }
+            }
+            prev_ele = Some(ele);
+        }
+    }
+
+    ActivitySummary {
+        filename: filename.to_string(),
+        start_time_unix,
+        duration_s,
+        distance_m,
+        avg_speed_ms,
+        max_speed_ms,
+        avg_heart_rate,
+        max_heart_rate,
+        elevation_gain_m,
+        elevation_loss_m,
+        lap_count: laps.len(),
+    }
 }
 
 /// Parse an activity FIT file and extract track points and lap markers.
