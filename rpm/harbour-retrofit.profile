@@ -7,6 +7,7 @@
 # x-sailjail-long-description = Manage Garmin FIT files
 
 ### PERMISSIONS
+# x-sailjail-permission = Networking
 # x-sailjail-permission = Privileged
 # x-sailjail-permission = RemovableMedia
 # x-sailjail-permission = UserDirs

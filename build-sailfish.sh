@@ -28,6 +28,7 @@ rsync -a --delete \
     --exclude='target/' \
     --exclude='.git/' \
     --exclude='RPMS/' \
+    --exclude='Cargo.lock' \
     "$SCRIPT_DIR/" "$WORKSPACE/"
 
 echo "=== Building via sfdk build ==="

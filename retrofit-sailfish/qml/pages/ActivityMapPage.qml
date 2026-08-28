@@ -1,4 +1,5 @@
 import QtQuick 2.6
+import QtPositioning 5.0
 import Sailfish.Silica 1.0
 
 Page {
@@ -83,8 +84,12 @@ Page {
 
     Component.onCompleted: loadActivity()
 
-    SilicaFlickable {
-        anchors.fill: parent
+    Column {
+        id: headerCol
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        z: 1
 
         PageHeader {
             id: header
@@ -95,157 +100,150 @@ Page {
                 return d.toLocaleDateString()
             }
         }
+    }
 
-        // Map with track overlay
-        Item {
-            id: mapArea
-            anchors.top: header.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: colorSelector.top
+    MapPageBase {
+        id: map
+        anchors.top: headerCol.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: colorSelector.top
+        pageTitle: ""
 
-            MapPageBase {
-                id: map
-                anchors.fill: parent
-                pageTitle: ""
-                allowPlacement: false
-                showUndo: false
+        onMapClicked: {}
+    }
 
-                onMapClicked: {
-                    // Could show point details here
-                }
-            }
+    // Track overlay canvas
+    Canvas {
+        id: trackCanvas
+        anchors.fill: map
+        renderStrategy: Canvas.Cooperative
+        z: 2
 
-            // Track overlay canvas
-            Canvas {
-                id: trackCanvas
-                anchors.fill: parent
-                renderStrategy: Canvas.Cooperative
+        onPaint: {
+            if (activityPoints.length < 2) return
 
-                onPaint: {
-                    if (activityPoints.length < 2) return
+            var ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            ctx.lineWidth = 4
+            ctx.lineCap = "round"
+            ctx.lineJoin = "round"
 
-                    var ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    ctx.lineWidth = 4
-                    ctx.lineCap = "round"
-                    ctx.lineJoin = "round"
+            for (var i = 0; i < activityPoints.length - 1; i++) {
+                var p1 = activityPoints[i]
+                var p2 = activityPoints[i + 1]
 
-                    for (var i = 0; i < activityPoints.length - 1; i++) {
-                        var p1 = activityPoints[i]
-                        var p2 = activityPoints[i + 1]
+                var pixel1 = map.latLonToPixel(p1.lat, p1.lon)
+                var pixel2 = map.latLonToPixel(p2.lat, p2.lon)
 
-                        var pixel1 = map.latLonToPixel(p1.lat, p1.lon)
-                        var pixel2 = map.latLonToPixel(p2.lat, p2.lon)
+                var value = getPointValue(p1)
+                ctx.strokeStyle = getColorForValue(value)
 
-                        var value = getPointValue(p1)
-                        ctx.strokeStyle = getColorForValue(value)
-
-                        ctx.beginPath()
-                        ctx.moveTo(pixel1.x, pixel1.y)
-                        ctx.lineTo(pixel2.x, pixel2.y)
-                        ctx.stroke()
-                    }
-                }
-
-                Connections {
-                    target: map
-                    function onCenterLatChanged() { trackCanvas.requestPaint() }
-                    function onCenterLonChanged() { trackCanvas.requestPaint() }
-                    function onZoomLevelChanged() { trackCanvas.requestPaint() }
-                }
+                ctx.beginPath()
+                ctx.moveTo(pixel1.x, pixel1.y)
+                ctx.lineTo(pixel2.x, pixel2.y)
+                ctx.stroke()
             }
         }
 
-        // Color-by selector
-        Rectangle {
-            id: colorSelector
-            anchors.bottom: parent.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: Theme.itemSizeLarge
-            color: Theme.overlayBackgroundColor
+        Connections {
+            target: map
+            function onCenterLatChanged() { trackCanvas.requestPaint() }
+            function onCenterLonChanged() { trackCanvas.requestPaint() }
+            function onZoomLevelChanged() { trackCanvas.requestPaint() }
+        }
+    }
 
-            Row {
-                anchors.centerIn: parent
-                spacing: Theme.paddingMedium
+    // Legend
+    Rectangle {
+        anchors.top: headerCol.bottom
+        anchors.topMargin: Theme.paddingSmall
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.paddingSmall
+        width: legendColumn.width + Theme.paddingMedium * 2
+        height: legendColumn.height + Theme.paddingMedium * 2
+        radius: Theme.paddingSmall
+        color: Theme.overlayBackgroundColor
+        opacity: 0.9
+        z: 3
 
-                Repeater {
-                    model: [
-                        {"label": "Speed", "key": "speed"},
-                        {"label": "HR", "key": "hr"},
-                        {"label": "Elev", "key": "elevation"},
-                        {"label": "Temp", "key": "temperature"}
-                    ]
+        Column {
+            id: legendColumn
+            anchors.centerIn: parent
+            spacing: 2
 
-                    delegate: Rectangle {
-                        width: btnLabel.width + Theme.paddingLarge
-                        height: Theme.itemSizeSmall
-                        radius: Theme.paddingSmall
-                        color: colorBy === modelData.key ? Theme.highlightColor : Theme.primaryColor
-                        opacity: colorBy === modelData.key ? 1.0 : 0.5
+            Label {
+                text: formatValue(maxValue) + " " + unitLabel
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: colorStops[colorStops.length - 1][1]
+                anchors.right: parent.right
+            }
 
-                        Label {
-                            id: btnLabel
-                            anchors.centerIn: parent
-                            text: modelData.label
-                            color: Theme.primaryColor
-                            font.pixelSize: Theme.fontSizeSmall
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: {
-                                colorBy = modelData.key
-                                trackCanvas.requestPaint()
-                            }
-                        }
-                    }
+            Rectangle {
+                width: 20
+                height: 80
+                anchors.right: parent.right
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: colorStops[colorStops.length - 1][1] }
+                    GradientStop { position: 0.33; color: colorStops[Math.floor(colorStops.length * 0.66)][1] }
+                    GradientStop { position: 0.66; color: colorStops[Math.floor(colorStops.length * 0.33)][1] }
+                    GradientStop { position: 1.0; color: colorStops[0][1] }
                 }
             }
+
+            Label {
+                text: formatValue(minValue) + " " + unitLabel
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: colorStops[0][1]
+                anchors.right: parent.right
+            }
         }
+    }
 
-        // Legend
-        Rectangle {
-            anchors.top: header.bottom
-            anchors.topMargin: Theme.paddingSmall
-            anchors.right: parent.right
-            anchors.rightMargin: Theme.paddingSmall
-            width: legendColumn.width + Theme.paddingMedium * 2
-            height: legendColumn.height + Theme.paddingMedium * 2
-            radius: Theme.paddingSmall
-            color: Theme.overlayBackgroundColor
-            opacity: 0.9
+    // Color-by selector
+    Rectangle {
+        id: colorSelector
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: Theme.itemSizeLarge
+        color: Theme.overlayBackgroundColor
+        z: 3
 
-            Column {
-                id: legendColumn
-                anchors.centerIn: parent
-                spacing: 2
+        Row {
+            anchors.centerIn: parent
+            spacing: Theme.paddingMedium
 
-                Label {
-                    text: formatValue(maxValue) + " " + unitLabel
-                    font.pixelSize: Theme.fontSizeExtraSmall
-                    color: colorStops[colorStops.length - 1][1]
-                    anchors.right: parent.right
-                }
+            Repeater {
+                model: [
+                    {"label": "Speed", "key": "speed"},
+                    {"label": "HR", "key": "hr"},
+                    {"label": "Elev", "key": "elevation"},
+                    {"label": "Temp", "key": "temperature"}
+                ]
 
-                Rectangle {
-                    width: 20
-                    height: 80
-                    anchors.right: parent.right
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: colorStops[colorStops.length - 1][1] }
-                        GradientStop { position: 0.33; color: colorStops[Math.floor(colorStops.length * 0.66)][1] }
-                        GradientStop { position: 0.66; color: colorStops[Math.floor(colorStops.length * 0.33)][1] }
-                        GradientStop { position: 1.0; color: colorStops[0][1] }
+                delegate: Rectangle {
+                    width: btnLabel.width + Theme.paddingLarge
+                    height: Theme.itemSizeSmall
+                    radius: Theme.paddingSmall
+                    color: colorBy === modelData.key ? Theme.highlightColor : Theme.primaryColor
+                    opacity: colorBy === modelData.key ? 1.0 : 0.5
+
+                    Label {
+                        id: btnLabel
+                        anchors.centerIn: parent
+                        text: modelData.label
+                        color: Theme.primaryColor
+                        font.pixelSize: Theme.fontSizeSmall
                     }
-                }
 
-                Label {
-                    text: formatValue(minValue) + " " + unitLabel
-                    font.pixelSize: Theme.fontSizeExtraSmall
-                    color: colorStops[0][1]
-                    anchors.right: parent.right
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            colorBy = modelData.key
+                            trackCanvas.requestPaint()
+                        }
+                    }
                 }
             }
         }
