@@ -1,3 +1,4 @@
+pub mod ble;
 pub mod fit;
 pub mod fit_util;
 pub mod location;
