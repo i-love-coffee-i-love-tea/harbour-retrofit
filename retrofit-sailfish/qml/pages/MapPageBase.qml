@@ -1,8 +1,7 @@
 import QtQuick 2.6
-import QtLocation 5.0
 import Sailfish.Silica 1.0
 
-Page {
+Item {
     id: mapPageBase
 
     // Configuration
@@ -38,31 +37,35 @@ Page {
         centerLat = (minLat + maxLat) / 2
         centerLon = (minLon + maxLon) / 2
 
-        // Calculate zoom to fit bounds
         var latSpan = maxLat - minLat
         var lonSpan = maxLon - minLon
         var span = Math.max(latSpan, lonSpan)
         if (span > 0) {
             zoomLevel = Math.min(18, Math.max(2, Math.floor(-Math.log(span) / Math.LN2 + 7)))
         }
-        updateTiles()
+        scheduleTileUpdate()
     }
 
     function centerOn(lat, lon, zoom) {
         centerLat = lat
         centerLon = lon
         if (zoom) zoomLevel = zoom
-        updateTiles()
+        scheduleTileUpdate()
     }
 
     // Tile math
     function latToTileY(lat, zoom) {
         var latRad = lat * Math.PI / 180
-        return Math.floor((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * Math.pow(2, zoom))
+        var n = Math.pow(2, zoom)
+        var y = Math.floor((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * n)
+        return Math.max(0, Math.min(n - 1, y))
     }
 
     function lonToTileX(lon, zoom) {
-        return Math.floor((lon + 180) / 360 * Math.pow(2, zoom))
+        var n = Math.pow(2, zoom)
+        var x = Math.floor((lon + 180) / 360 * n) % n
+        if (x < 0) x += n
+        return x
     }
 
     function tileYToLat(y, zoom) {
@@ -78,20 +81,22 @@ Page {
     property var tileCache: ({})
 
     function updateTiles() {
+        if (mapContainer.width === 0 || mapContainer.height === 0) return
+
         var z = zoomLevel
+        var n = Math.pow(2, z)
         var centerTileX = lonToTileX(centerLon, z)
         var centerTileY = latToTileY(centerLat, z)
 
-        // Calculate visible tile range
         var tilesX = Math.ceil(mapContainer.width / tileSize) + 2
         var tilesY = Math.ceil(mapContainer.height / tileSize) + 2
         var halfX = Math.ceil(tilesX / 2)
         var halfY = Math.ceil(tilesY / 2)
 
-        var startX = centerTileX - halfX
-        var startY = centerTileY - halfY
-        var endX = centerTileX + halfX
-        var endY = centerTileY + halfY
+        var startX = Math.max(0, centerTileX - halfX)
+        var startY = Math.max(0, centerTileY - halfY)
+        var endX = Math.min(n - 1, centerTileX + halfX)
+        var endY = Math.min(n - 1, centerTileY + halfY)
 
         // Remove tiles outside visible range
         var toRemove = []
@@ -119,14 +124,12 @@ Page {
         // Position tiles
         var centerPixelX = mapContainer.width / 2
         var centerPixelY = mapContainer.height / 2
-        var centerTilePixelX = (centerTileX - lonToTileX(centerLon, z)) * tileSize
-        var centerTilePixelY = (centerTileY - latToTileY(centerLat, z)) * tileSize
 
         for (var k in tileCache) {
             var t = tileCache[k]
             if (t.zoom === z) {
-                t.x = centerPixelX + (t.tileX - centerTileX) * tileSize - centerTilePixelX
-                t.y = centerPixelY + (t.tileY - centerTileY) * tileSize - centerTilePixelY
+                t.x = centerPixelX + (t.tileX - centerTileX) * tileSize
+                t.y = centerPixelY + (t.tileY - centerTileY) * tileSize
             }
         }
     }
@@ -145,6 +148,8 @@ Page {
                 "tileSize": tileSize
             })
             tileCache[tileKey] = tile
+        } else {
+            console.log("MAP: component error: " + component.errorString())
         }
     }
 
@@ -169,7 +174,6 @@ Page {
         var pixelX = centerPixelX + (tileX - centerTileX) * tileSize
         var pixelY = centerPixelY + (tileY - centerTileY) * tileSize
 
-        // Add sub-tile precision
         var lonFraction = (lon + 180) / 360 * Math.pow(2, z) - tileX
         var latRad = lat * Math.PI / 180
         var latFraction = (1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * Math.pow(2, z) - tileY
@@ -201,195 +205,159 @@ Page {
         return {"lat": lat, "lon": lon}
     }
 
-    Component.onCompleted: updateTiles()
+    Timer {
+        id: tileUpdateTimer
+        interval: 200
+        onTriggered: updateTiles()
+    }
 
-    SilicaFlickable {
+    function scheduleTileUpdate() {
+        tileUpdateTimer.restart()
+    }
+
+    // Map container — plain Item, no nested SilicaFlickable
+    Item {
+        id: mapContainer
         anchors.fill: parent
+        clip: true
 
-        PageHeader {
-            id: pageHeader
-            title: mapPageBase.pageTitle
+        onWidthChanged: {
+            if (width > 0 && height > 0) scheduleTileUpdate()
+        }
+        onHeightChanged: {
+            if (width > 0 && height > 0) scheduleTileUpdate()
         }
 
-        // Map container
-        Item {
-            id: mapContainer
-            anchors.top: pageHeader.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            clip: true
+        // Pan + tap detection
+        MouseArea {
+            id: gestureArea
+            anchors.fill: parent
+            property real lastX: 0
+            property real lastY: 0
+            property real pressX: 0
+            property real pressY: 0
+            property bool isPanning: false
 
-            // Gesture handling
-            MouseArea {
-                id: gestureArea
-                anchors.fill: parent
-                property real lastX: 0
-                property real lastY: 0
-                property bool isPanning: false
-                property real pinchStartDist: 0
-                property int pinchStartZoom: 0
+            onPressed: {
+                lastX = mouse.x
+                lastY = mouse.y
+                pressX = mouse.x
+                pressY = mouse.y
+                isPanning = false
+            }
 
-                onPressed: {
-                    lastX = mouse.x
-                    lastY = mouse.y
+            onPositionChanged: {
+                var dx = mouse.x - lastX
+                var dy = mouse.y - lastY
+                if (Math.abs(mouse.x - pressX) > 10 || Math.abs(mouse.y - pressY) > 10) {
                     isPanning = true
                 }
+                if (isPanning) {
+                    var z = zoomLevel
+                    var lonPerPx = 360 / (Math.pow(2, z) * tileSize)
+                    var latPerPx = 360 / (Math.pow(2, z) * tileSize) * Math.cos(centerLat * Math.PI / 180)
 
-                onPositionChanged: {
-                    if (isPanning) {
-                        var dx = mouse.x - lastX
-                        var dy = mouse.y - lastY
+                    centerLon -= dx * lonPerPx
+                    centerLat += dy * latPerPx
 
-                        // Convert pixel delta to coordinate delta
-                        var z = zoomLevel
-                        var lonPerPx = 360 / (Math.pow(2, z) * tileSize)
-                        var latPerPx = 360 / (Math.pow(2, z) * tileSize) * Math.cos(centerLat * Math.PI / 180)
-
-                        centerLon -= dx * lonPerPx
-                        centerLat += dy * latPerPx
-
-                        lastX = mouse.x
-                        lastY = mouse.y
-                        updateTiles()
-                    }
-                }
-
-                onReleased: {
-                    if (isPanning && Math.abs(mouse.x - lastX) < 5 && Math.abs(mouse.y - lastY) < 5) {
-                        // This was a click, not a pan
-                        var coord = pixelToLatLon(mouse.x, mouse.y)
-                        mapClicked(coord.lat, coord.lon)
-                        if (allowPlacement) {
-                            pointPlaced(coord.lat, coord.lon)
-                        }
-                    }
-                    isPanning = false
-                }
-
-                // Zoom with scroll wheel
-                onWheel: {
-                    if (wheel.angleDelta.y > 0) {
-                        zoomLevel = Math.min(18, zoomLevel + 1)
-                    } else if (wheel.angleDelta.y < 0) {
-                        zoomLevel = Math.max(2, zoomLevel - 1)
-                    }
-                    updateTiles()
+                    lastX = mouse.x
+                    lastY = mouse.y
+                    scheduleTileUpdate()
                 }
             }
 
-            // Pinch to zoom
-            MultiPointTouchArea {
-                anchors.fill: parent
-                minimumTouchPoints: 2
-                maximumTouchPoints: 2
-
-                property real initialDist: 0
-                property int initialZoom: 0
-
-                touchPoints: [
-                    TouchPoint { id: touch1 },
-                    TouchPoint { id: touch2 }
-                ]
-
-                onPressed: {
-                    var dx = touch2.x - touch1.x
-                    var dy = touch2.y - touch1.y
-                    initialDist = Math.sqrt(dx * dx + dy * dy)
-                    initialZoom = zoomLevel
-                }
-
-                onUpdated: {
-                    var dx = touch2.x - touch1.x
-                    var dy = touch2.y - touch1.y
-                    var dist = Math.sqrt(dx * dx + dy * dy)
-                    var scale = dist / initialDist
-                    var newZoom = Math.round(initialZoom + Math.log(scale) / Math.LN2)
-                    newZoom = Math.max(2, Math.min(18, newZoom))
-                    if (newZoom !== zoomLevel) {
-                        zoomLevel = newZoom
-                        updateTiles()
+            onReleased: {
+                if (!isPanning) {
+                    var coord = pixelToLatLon(mouse.x, mouse.y)
+                    mapClicked(coord.lat, coord.lon)
+                    if (allowPlacement) {
+                        pointPlaced(coord.lat, coord.lon)
                     }
                 }
+                isPanning = false
             }
         }
 
-        // Undo button overlay
+
+    }
+
+    // Undo button overlay
+    Rectangle {
+        visible: mapPageBase.showUndo && mapPageBase.placedPoints.length > 0
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.paddingLarge
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: undoLabel.width + Theme.paddingLarge * 2
+        height: Theme.itemSizeMedium
+        radius: Theme.paddingSmall
+        color: Theme.highlightBackgroundColor
+        opacity: 0.9
+        z: 10
+
+        Label {
+            id: undoLabel
+            anchors.centerIn: parent
+            text: "Undo"
+            color: Theme.primaryColor
+            font.pixelSize: Theme.fontSizeMedium
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: mapPageBase.undoRequested()
+        }
+    }
+
+    // Zoom controls
+    Column {
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.paddingSmall
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Theme.paddingSmall
+        z: 10
+
         Rectangle {
-            visible: mapPageBase.showUndo && mapPageBase.placedPoints.length > 0
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: Theme.paddingLarge
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: undoLabel.width + Theme.paddingLarge * 2
-            height: Theme.itemSizeMedium
-            radius: Theme.paddingSmall
+            width: Theme.itemSizeSmall
+            height: Theme.itemSizeSmall
+            radius: width / 2
             color: Theme.highlightBackgroundColor
             opacity: 0.9
 
             Label {
-                id: undoLabel
                 anchors.centerIn: parent
-                text: "Undo"
+                text: "+"
                 color: Theme.primaryColor
-                font.pixelSize: Theme.fontSizeMedium
+                font.pixelSize: Theme.fontSizeLarge
             }
 
             MouseArea {
                 anchors.fill: parent
-                onClicked: mapPageBase.undoRequested()
+                onClicked: {
+                    zoomLevel = Math.min(18, zoomLevel + 1)
+                    scheduleTileUpdate()
+                }
             }
         }
 
-        // Zoom controls
-        Column {
-            anchors.right: parent.right
-            anchors.rightMargin: Theme.paddingSmall
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Theme.paddingSmall
+        Rectangle {
+            width: Theme.itemSizeSmall
+            height: Theme.itemSizeSmall
+            radius: width / 2
+            color: Theme.highlightBackgroundColor
+            opacity: 0.9
 
-            Rectangle {
-                width: Theme.itemSizeSmall
-                height: Theme.itemSizeSmall
-                radius: width / 2
-                color: Theme.highlightBackgroundColor
-                opacity: 0.9
-
-                Label {
-                    anchors.centerIn: parent
-                    text: "+"
-                    color: Theme.primaryColor
-                    font.pixelSize: Theme.fontSizeLarge
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: {
-                        zoomLevel = Math.min(18, zoomLevel + 1)
-                        updateTiles()
-                    }
-                }
+            Label {
+                anchors.centerIn: parent
+                text: "−"
+                color: Theme.primaryColor
+                font.pixelSize: Theme.fontSizeLarge
             }
 
-            Rectangle {
-                width: Theme.itemSizeSmall
-                height: Theme.itemSizeSmall
-                radius: width / 2
-                color: Theme.highlightBackgroundColor
-                opacity: 0.9
-
-                Label {
-                    anchors.centerIn: parent
-                    text: "−"
-                    color: Theme.primaryColor
-                    font.pixelSize: Theme.fontSizeLarge
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: {
-                        zoomLevel = Math.max(2, zoomLevel - 1)
-                        updateTiles()
-                    }
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {
+                    zoomLevel = Math.max(2, zoomLevel - 1)
+                    scheduleTileUpdate()
                 }
             }
         }
