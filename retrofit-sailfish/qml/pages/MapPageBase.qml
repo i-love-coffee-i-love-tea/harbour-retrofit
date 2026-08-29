@@ -62,6 +62,7 @@ Item {
         if (mapContainer.width === 0 || mapContainer.height === 0) return
 
         var z = zoomLevel
+        console.log("MAP: updateTiles z=" + z + " center=" + centerLat.toFixed(4) + "," + centerLon.toFixed(4) + " container=" + mapContainer.width + "x" + mapContainer.height)
         var n = Math.pow(2, z)
         var centerTileX = lonToTileX(centerLon, z)
         var centerTileY = latToTileY(centerLat, z)

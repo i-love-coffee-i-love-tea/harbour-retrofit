@@ -15,9 +15,17 @@ pub struct RetrofitBridge {
     watch_connected: qt_property!(bool; READ watch_connected NOTIFY watch_changed),
     watch_mount_path: qt_property!(String; READ watch_mount_path NOTIFY watch_changed),
     locations_count: qt_property!(i32; READ locations_count NOTIFY data_changed),
+    locations_dirty: qt_property!(bool; READ locations_dirty NOTIFY data_changed),
     courses_count: qt_property!(i32; READ courses_count NOTIFY data_changed),
     activity_count: qt_property!(i32; READ activity_count NOTIFY data_changed),
     auto_sync_from_watch: qt_property!(bool; READ auto_sync_from_watch WRITE set_auto_sync_from_watch NOTIFY auto_sync_from_watch_changed),
+    device_firmware: qt_property!(String; READ device_firmware NOTIFY data_changed),
+    device_serial: qt_property!(String; READ device_serial NOTIFY data_changed),
+    device_battery: qt_property!(i32; READ device_battery NOTIFY data_changed),
+    user_weight: qt_property!(f64; READ user_weight NOTIFY data_changed),
+    user_height: qt_property!(f64; READ user_height NOTIFY data_changed),
+    user_resting_hr: qt_property!(i32; READ user_resting_hr NOTIFY data_changed),
+    user_gender: qt_property!(String; READ user_gender NOTIFY data_changed),
 
     // Signals
     watch_changed: qt_signal!(),
@@ -36,7 +44,7 @@ pub struct RetrofitBridge {
     add_location: qt_method!(fn(&mut self, name: String, lat: f64, lon: f64, elevation: i32)),
     remove_location: qt_method!(fn(&mut self, index: i32)),
     sync_from_watch: qt_method!(fn(&mut self) -> bool),
-    sync_to_watch: qt_method!(fn(&self) -> bool),
+    sync_to_watch: qt_method!(fn(&mut self) -> bool),
     load_activities: qt_method!(fn(&mut self) -> bool),
     activity_summary: qt_method!(fn(&self, index: i32) -> QVariantMap),
     activity_points: qt_method!(fn(&self, index: i32) -> QVariantList),
@@ -47,6 +55,9 @@ pub struct RetrofitBridge {
     take_tile: qt_method!(fn(&self, url: String) -> QString),
     flush_activities: qt_method!(fn(&mut self) -> bool),
     is_loading_activities: qt_method!(fn(&self) -> bool),
+    load_courses: qt_method!(fn(&mut self) -> bool),
+    load_device_info: qt_method!(fn(&mut self) -> bool),
+    open_storage_settings: qt_method!(fn(&self)),
 
     // Internal state
     locations: Vec<LocationRecord>,
@@ -100,6 +111,7 @@ impl Default for RetrofitBridge {
             activity_points_cache: Default::default(),
             mount_path: Default::default(),
             auto_sync_from_watch_enabled: true,
+            locations_dirty: false,
             tile_cache_dir: {
                 let dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
                 PathBuf::from(dir).join(".cache").join("harbour-retrofit").join("tiles")
@@ -109,6 +121,16 @@ impl Default for RetrofitBridge {
             loading_activities: false,
             flush_activities: Default::default(),
             is_loading_activities: Default::default(),
+            load_courses: Default::default(),
+            load_device_info: Default::default(),
+            open_storage_settings: Default::default(),
+            device_firmware: String::new(),
+            device_serial: String::new(),
+            device_battery: 0,
+            user_weight: 0.0,
+            user_height: 0.0,
+            user_resting_hr: 0,
+            user_gender: String::new(),
         }
     }
 }
@@ -129,12 +151,44 @@ impl RetrofitBridge {
         self.locations.len() as i32
     }
 
+    fn locations_dirty(&self) -> bool {
+        self.locations_dirty
+    }
+
     fn courses_count(&self) -> i32 {
         self.courses.len() as i32
     }
 
     fn auto_sync_from_watch(&self) -> bool {
         self.auto_sync_from_watch_enabled
+    }
+
+    fn device_firmware(&self) -> String {
+        self.device_firmware.clone()
+    }
+
+    fn device_serial(&self) -> String {
+        self.device_serial.clone()
+    }
+
+    fn device_battery(&self) -> i32 {
+        self.device_battery
+    }
+
+    fn user_weight(&self) -> f64 {
+        self.user_weight
+    }
+
+    fn user_height(&self) -> f64 {
+        self.user_height
+    }
+
+    fn user_resting_hr(&self) -> i32 {
+        self.user_resting_hr
+    }
+
+    fn user_gender(&self) -> String {
+        self.user_gender.clone()
     }
 
     fn set_auto_sync_from_watch(&mut self, enabled: bool) {
@@ -275,6 +329,7 @@ impl RetrofitBridge {
         let index = self.locations.len() as u16;
         self.locations
             .push(LocationRecord::new(&name, lat, lon, elevation as u16, index));
+        self.locations_dirty = true;
         self.data_changed();
     }
 
@@ -282,10 +337,10 @@ impl RetrofitBridge {
     fn remove_location(&mut self, index: i32) {
         if index >= 0 && (index as usize) < self.locations.len() {
             self.locations.remove(index as usize);
-            // Re-index remaining locations
             for (i, loc) in self.locations.iter_mut().enumerate() {
                 loc.index = i as u16;
             }
+            self.locations_dirty = true;
             self.data_changed();
         }
     }
@@ -295,7 +350,11 @@ impl RetrofitBridge {
         if let Some(ref mount) = self.mount_path {
             let lctns_path = mount.join("GARMIN").join("LOCATION").join("LCTNS.FIT");
             if lctns_path.exists() {
-                self.load_locations(lctns_path.to_string_lossy().to_string())
+                let result = self.load_locations(lctns_path.to_string_lossy().to_string());
+                if result {
+                    self.locations_dirty = false;
+                }
+                result
             } else {
                 self.error_occurred("LCTNS.FIT not found on watch".to_string());
                 false
@@ -307,7 +366,7 @@ impl RetrofitBridge {
     }
 
     /// Sync locations to watch (write to GARMIN/NEWFILES/LCTNS.FIT).
-    fn sync_to_watch(&self) -> bool {
+    fn sync_to_watch(&mut self) -> bool {
         if let Some(ref mount) = self.mount_path {
             let newfiles_dir = mount.join("GARMIN").join("NEWFILES");
             if !newfiles_dir.exists() {
@@ -317,7 +376,12 @@ impl RetrofitBridge {
                 }
             }
             let lctns_path = newfiles_dir.join("LCTNS.FIT");
-            self.save_locations(lctns_path.to_string_lossy().to_string())
+            let result = self.save_locations(lctns_path.to_string_lossy().to_string());
+            if result {
+                self.locations_dirty = false;
+                self.data_changed();
+            }
+            result
         } else {
             self.error_occurred("Watch not connected".to_string());
             false
@@ -346,7 +410,12 @@ impl RetrofitBridge {
                             .filter(|e| e.path().extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")))
                             .map(|e| e.path())
                             .collect();
-                        fit_files.sort();
+                        // Sort by modification time, newest first
+                        fit_files.sort_by(|a, b| {
+                            let ta = std::fs::metadata(a).and_then(|m| m.modified()).ok();
+                            let tb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
+                            tb.cmp(&ta)
+                        });
 
                         for path in fit_files {
                             if let Ok(data) = std::fs::read(&path) {
@@ -393,8 +462,16 @@ impl RetrofitBridge {
         if let Ok(mut pending) = self.pending_activities.lock() {
             while let Some((summary, points)) = pending.pop() {
                 if summary.filename.is_empty() && summary.start_time_unix == 0 {
-                    // Sentinel: loading complete
+                    // Sentinel: loading complete — sort by start time, newest first
                     self.loading_activities = false;
+                    let mut paired: Vec<_> = self.activities.drain(..)
+                        .zip(self.activity_points_cache.drain(..))
+                        .collect();
+                    paired.sort_by(|a, b| b.0.start_time_unix.cmp(&a.0.start_time_unix));
+                    for (s, p) in paired {
+                        self.activities.push(s);
+                        self.activity_points_cache.push(p);
+                    }
                     changed = true;
                     continue;
                 }
@@ -507,6 +584,194 @@ impl RetrofitBridge {
         self.courses.push((name, course_points));
         self.data_changed();
         true
+    }
+
+    /// Load courses from watch (GARMIN/COURSES/*.FIT).
+    fn load_courses(&mut self) -> bool {
+        if let Some(ref mount) = self.mount_path {
+            let courses_dir = mount.join("GARMIN").join("COURSES");
+            if !courses_dir.exists() {
+                return false;
+            }
+            match std::fs::read_dir(&courses_dir) {
+                Ok(entries) => {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
+                            if let Ok(data) = std::fs::read(&path) {
+                                if let Ok((name, points)) = retrofit_core::course::parse_course(&data) {
+                                    if !points.is_empty() {
+                                        self.courses.push((name, points));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.data_changed();
+                    true
+                }
+                Err(_) => false,
+            }
+        } else {
+            false
+        }
+    }
+
+    /// Load device info and user profile from watch.
+    fn load_device_info(&mut self) -> bool {
+        if let Some(ref mount) = self.mount_path {
+            // Try settings file first for user profile
+            let settings_path = mount.join("GARMIN").join("SETTINGS").join("SETTINGS.FIT");
+            if settings_path.exists() {
+                if let Ok(data) = std::fs::read(&settings_path) {
+                    struct SettingsCallback {
+                        weight: u16,
+                        height: u16,
+                        age: u8,
+                        resting_hr: u8,
+                        gender: u8,
+                    }
+                    impl retrofit_core::fit::parser::FitParserCallback for SettingsCallback {
+                        fn on_message(&mut self, global_msg_num: u16, message: &retrofit_core::fit::message::DataMessage) {
+                            if global_msg_num == 3 { // USER_PROFILE
+                                if let Some(v) = message.get(4) { if let Some(w) = v.as_u16() { self.weight = w; } }
+                                if let Some(v) = message.get(5) {
+                                    // Try uint8 first, then uint16
+                                    if let Some(h) = v.as_u8() { self.height = h as u16; }
+                                    else if let Some(h) = v.as_u16() { self.height = h; }
+                                }
+                                if let Some(v) = message.get(6) { if let Some(a) = v.as_u8() { self.age = a; } }
+                                if let Some(v) = message.get(22) { if let Some(hr) = v.as_u8() { self.resting_hr = hr; } }
+                                if let Some(v) = message.get(1) { if let Some(g) = v.as_u8() { self.gender = g; } }
+                            }
+                        }
+                    }
+                    let mut cb = SettingsCallback { weight: 0, height: 0, age: 0, resting_hr: 0, gender: 0 };
+                    if retrofit_core::fit::parser::parse_fit(&data, &mut cb).is_ok() {
+                        self.user_weight = if cb.weight > 0 { cb.weight as f64 / 10.0 } else { 0.0 };
+                        self.user_height = cb.height as f64;
+                        self.user_resting_hr = cb.resting_hr as i32;
+                        self.user_gender = if cb.gender == 1 { "Male".to_string() } else if cb.gender == 0 { "Female".to_string() } else { String::new() };
+                        eprintln!("[bridge] load_device_info: weight_raw={} height_raw={} resting_hr={} gender={}", cb.weight, cb.height, cb.resting_hr, cb.gender);
+                    }
+                }
+            }
+
+            // Try activity files for device info
+            let mut paths: Vec<PathBuf> = Vec::new();
+            let activity_dir = mount.join("GARMIN").join("ACTIVITY");
+            if let Ok(entries) = std::fs::read_dir(&activity_dir) {
+                for entry in entries.flatten().take(3) {
+                    let path = entry.path();
+                    if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
+                        paths.push(path);
+                    }
+                }
+            }
+            let lctns = mount.join("GARMIN").join("LOCATION").join("LCTNS.FIT");
+            if lctns.exists() {
+                paths.push(lctns);
+            }
+
+            for path in &paths {
+                if let Ok(data) = std::fs::read(path) {
+                    struct DeviceCallback {
+                        serial: u32,
+                        product: u16,
+                        manufacturer: u16,
+                        software_version: u16,
+                    }
+                    impl retrofit_core::fit::parser::FitParserCallback for DeviceCallback {
+                        fn on_message(&mut self, global_msg_num: u16, message: &retrofit_core::fit::message::DataMessage) {
+                            match global_msg_num {
+                                0 => { // FILE_ID
+                                    if let Some(v) = message.get(3) { if let Some(s) = v.as_u32() { self.serial = s; } }
+                                    if let Some(v) = message.get(2) { if let Some(p) = v.as_u16() { self.product = p; } }
+                                    if let Some(v) = message.get(1) { if let Some(m) = v.as_u16() { self.manufacturer = m; } }
+                                }
+                                49 => { // FILE_CREATOR
+                                    if let Some(v) = message.get(0) { if let Some(s) = v.as_u16() { self.software_version = s; } }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let mut cb = DeviceCallback { serial: 0, product: 0, manufacturer: 0, software_version: 0 };
+                    if retrofit_core::fit::parser::parse_fit(&data, &mut cb).is_ok() {
+                        self.device_serial = if cb.serial > 0 { format!("{}", cb.serial) } else { "Unknown".to_string() };
+                        let product_name = match cb.product {
+                            // Fenix
+                            2050 => "Fenix 5S",
+                            2173 => "Fenix 5",
+                            2174 => "Fenix 5X",
+                            2691 => "Fenix 6S",
+                            2697 => "Fenix 6",
+                            2713 => "Fenix 6X",
+                            3108 => "Fenix 7S",
+                            3109 => "Fenix 7",
+                            3110 => "Fenix 7X",
+                            3930 => "Fenix 8",
+                            3931 => "Fenix 8S",
+                            3932 => "Fenix 8X",
+                            // Epix
+                            3943 => "Epix Gen 2",
+                            // Forerunner
+                            1018 => "Forerunner 235",
+                            1199 => "Forerunner 245",
+                            1325 => "Forerunner 255",
+                            1446 => "Forerunner 265",
+                            1567 => "Forerunner 955",
+                            1652 => "Forerunner 965",
+                            2337 => "Forerunner 55",
+                            2348 => "Forerunner 45S",
+                            2398 => "Forerunner 645",
+                            2413 => "Forerunner 735XT",
+                            2431 => "Forerunner 745",
+                            2432 => "Forerunner 935",
+                            2604 => "Forerunner 945",
+                            // Venu
+                            2889 => "Venu",
+                            2890 => "Venu SQ",
+                            3005 => "Venu 2",
+                            3006 => "Venu 2S",
+                            3007 => "Venu 2 Plus",
+                            3321 => "Venu 3",
+                            3322 => "Venu 3S",
+                            // Vivoactive
+                            2347 => "Vivoactive 4S",
+                            // Instinct
+                            2605 => "Instinct 2",
+                            2606 => "Instinct 2S",
+                            2607 => "Instinct 2X",
+                            _ => "Garmin Watch",
+                        };
+                        self.device_firmware = format!("{} v{}", product_name, cb.software_version as f64 / 100.0);
+                        eprintln!("[bridge] load_device_info: serial={} product={} sw={}", cb.serial, cb.product, cb.software_version);
+                        self.data_changed();
+                        return true;
+                    }
+                }
+            }
+            self.data_changed();
+            eprintln!("[bridge] load_device_info: no valid FIT file found");
+            false
+        } else {
+            false
+        }
+    }
+
+    /// Open Sailfish OS storage settings page via D-Bus.
+    fn open_storage_settings(&self) {
+        let _ = std::process::Command::new("dbus-send")
+            .args(&[
+                "--session",
+                "--type=method_call",
+                "--dest=com.jolla.settings",
+                "/com/jolla/settings",
+                "com.jolla.settings.openPage",
+                "string:storage",
+            ])
+            .spawn();
     }
 
     /// Request a map tile download. Returns immediately; emits tile_ready when done.

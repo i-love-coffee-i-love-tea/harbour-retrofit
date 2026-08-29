@@ -7,9 +7,14 @@ Page {
 
     property var locationCoords: []
     property bool landscape: width > height
+    property real initialLat: 0
+    property real initialLon: 0
 
     function loadLocations() {
         locationCoords = bridge.all_location_coords()
+        if (initialLat !== 0 || initialLon !== 0) {
+            centerOnLocation(initialLat, initialLon)
+        }
         markersCanvasPortrait.requestPaint()
         markersCanvasLandscape.requestPaint()
     }
@@ -69,7 +74,7 @@ Page {
         anchors.left: parent.left
         anchors.right: parent.right
         title: "Locations"
-        description: locationCoords.length + " locations"
+        description: locationCoords.length + " locations" + (bridge.locations_dirty ? " (unsaved)" : "")
         z: 1
     }
 

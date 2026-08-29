@@ -69,16 +69,31 @@ Page {
             // Watch status
             Rectangle {
                 width: parent.width
-                height: Theme.itemSizeMedium
+                height: watchStatusColumn.height + Theme.paddingLarge * 2
                 color: bridge.watch_connected ? "#204020" : "#402020"
 
-                Label {
-                    anchors.centerIn: parent
-                    text: bridge.watch_connected
-                        ? "Watch: " + bridge.watch_mount_path
-                        : "No watch connected"
-                    color: Theme.primaryColor
-                    font.pixelSize: Theme.fontSizeMedium
+                Column {
+                    id: watchStatusColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.paddingSmall
+
+                    Label {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: bridge.watch_connected
+                            ? "Watch: " + bridge.watch_mount_path
+                            : "No watch connected"
+                        color: Theme.primaryColor
+                        font.pixelSize: Theme.fontSizeMedium
+                    }
+
+                    Button {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "Open Storage Settings"
+                        visible: !bridge.watch_connected
+                        onClicked: bridge.open_storage_settings()
+                    }
                 }
             }
 
@@ -93,10 +108,10 @@ Page {
 
                 Repeater {
                     model: [
-                        { "label": "Locations",     "page": "LocationMapPage.qml",  "enabled": bridge.locations_count > 0 },
+                        { "label": "Locations" + (bridge.locations_count > 0 ? " (" + bridge.locations_count + ")" : ""), "page": "LocationMapPage.qml", "enabled": bridge.locations_count > 0 },
                         { "label": "Add Location",  "page": "NewLocationPage.qml",  "enabled": true },
                         { "label": "New Course",     "page": "NewCoursePage.qml",    "enabled": true },
-                        { "label": "Activities",     "page": "ActivitiesMapPage.qml", "enabled": bridge.watch_connected },
+                        { "label": "Activities" + (bridge.activity_count > 0 ? " (" + bridge.activity_count + ")" : ""), "page": "ActivitiesMapPage.qml", "enabled": bridge.watch_connected },
                         { "label": "Settings",       "page": "SettingsPage.qml",     "enabled": true },
                         { "label": "About",          "page": "AboutPage.qml",        "enabled": true }
                     ]

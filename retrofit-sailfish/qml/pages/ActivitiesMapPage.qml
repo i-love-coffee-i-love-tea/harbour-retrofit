@@ -49,6 +49,7 @@ Page {
         var points = loadedTracks[index]
         if (!points || points.length === 0) return
         var activeMap = landscape ? mapLandscape : map
+        console.log("ACT: landscape=" + landscape + " activeMap=" + activeMap + " map=" + map + " mapLandscape=" + mapLandscape)
         var minLat = 90, maxLat = -90, minLon = 180, maxLon = -180
         for (var i = 0; i < points.length; i++) {
             var p = points[i]
@@ -59,14 +60,19 @@ Page {
         }
         activeMap.centerLat = (minLat + maxLat) / 2
         activeMap.centerLon = (minLon + maxLon) / 2
-        var latSpan = maxLat - minLat
-        var lonSpan = maxLon - minLon
+        var latSpan = Math.max(maxLat - minLat, 0.001)
+        var lonSpan = Math.max(maxLon - minLon, 0.001)
         var cosLat = Math.cos(activeMap.centerLat * Math.PI / 180)
         if (cosLat < 0.1) cosLat = 0.1
-        var zoomW = Math.log2(360 / (lonSpan / cosLat)) - 1
-        var zoomH = Math.log2(360 / latSpan) - 1
-        activeMap.zoomLevel = Math.min(18, Math.max(5, Math.floor(Math.min(zoomW, zoomH))))
-        activeMap.scheduleTileUpdate()
+        // Exact zoom where span fills container: z = log2(containerPx * 360 / (span * tileSize))
+        var containerW = activeMap.width || 540
+        var containerH = activeMap.height || 960
+        var zoomW = Math.log(containerW * 360 / (lonSpan * 256 / cosLat)) / Math.LN2
+        var zoomH = Math.log(containerH * 360 / (latSpan * 256)) / Math.LN2
+        var newZoom = Math.min(18, Math.max(5, Math.floor(Math.min(zoomW, zoomH))))
+        console.log("ACT: centerOnActivity " + index + " latSpan=" + latSpan.toFixed(4) + " lonSpan=" + lonSpan.toFixed(4) + " zoomW=" + zoomW.toFixed(1) + " zoomH=" + zoomH.toFixed(1) + " -> zoom=" + newZoom)
+        activeMap.zoomLevel = newZoom
+        activeMap.updateTiles()
         repaintAll()
     }
 
@@ -217,8 +223,11 @@ Page {
     }
 
     Component.onCompleted: {
+        bridge.flush_activities()
         loadSummaries()
-        if (activitySummaries.length === 0) {
+        if (bridge.is_loading_activities()) {
+            pollTimer.start()
+        } else if (activitySummaries.length === 0) {
             bridge.load_activities()
             pollTimer.start()
         }

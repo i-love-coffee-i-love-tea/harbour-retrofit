@@ -29,6 +29,13 @@ CoverBackground {
             color: Theme.secondaryColor
             anchors.horizontalCenter: parent.horizontalCenter
         }
+
+        Label {
+            text: bridge.activity_count + " activities"
+            font.pixelSize: Theme.fontSizeSmall
+            color: Theme.secondaryColor
+            anchors.horizontalCenter: parent.horizontalCenter
+        }
     }
 
     CoverActionList {

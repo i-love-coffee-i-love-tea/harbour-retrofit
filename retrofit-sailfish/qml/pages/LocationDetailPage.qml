@@ -63,7 +63,10 @@ Page {
                 Button {
                     text: "Show on Map"
                     onClicked: {
-                        pageStack.push(Qt.resolvedUrl("LocationMapPage.qml"))
+                        pageStack.push(Qt.resolvedUrl("LocationMapPage.qml"), {
+                            initialLat: locationLat,
+                            initialLon: locationLon
+                        })
                     }
                 }
 

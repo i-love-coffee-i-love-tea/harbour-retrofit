@@ -188,6 +188,15 @@ impl FitValue {
         }
     }
 
+    /// Convenience: extract as u8
+    pub fn as_u8(&self) -> Option<u8> {
+        match self {
+            FitValue::Uint8(v) | FitValue::Uint8z(v) => Some(*v),
+            FitValue::Enum(v) => Some(*v),
+            _ => None,
+        }
+    }
+
     /// Convenience: extract as u16 (for field numbers, indices, etc.)
     pub fn as_u16(&self) -> Option<u16> {
         match self {
