@@ -33,7 +33,7 @@ Page {
             MenuItem {
                 text: "Activities"
                 enabled: bridge.watch_connected
-                onClicked: pageStack.push(Qt.resolvedUrl("ActivityPage.qml"))
+                onClicked: pageStack.push(Qt.resolvedUrl("ActivitiesMapPage.qml"))
             }
             MenuItem {
                 text: "Sync from Watch"
@@ -96,7 +96,7 @@ Page {
                         { "label": "Locations",     "page": "LocationMapPage.qml",  "enabled": bridge.locations_count > 0 },
                         { "label": "Add Location",  "page": "NewLocationPage.qml",  "enabled": true },
                         { "label": "New Course",     "page": "NewCoursePage.qml",    "enabled": true },
-                        { "label": "Activities",     "page": "ActivityPage.qml",     "enabled": bridge.watch_connected },
+                        { "label": "Activities",     "page": "ActivitiesMapPage.qml", "enabled": bridge.watch_connected },
                         { "label": "Settings",       "page": "SettingsPage.qml",     "enabled": true },
                         { "label": "About",          "page": "AboutPage.qml",        "enabled": true }
                     ]
@@ -122,17 +122,6 @@ Page {
                         }
                     }
                 }
-            }
-
-            // Empty state
-            Label {
-                visible: bridge.locations_count === 0
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                text: "No locations loaded"
-                color: Theme.secondaryColor
-                font.pixelSize: Theme.fontSizeLarge
-                topPadding: Theme.itemSizeLarge
             }
         }
     }
