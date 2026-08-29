@@ -45,6 +45,8 @@ pub struct RetrofitBridge {
     add_course: qt_method!(fn(&mut self, name: String, points: QVariantList) -> bool),
     request_tile: qt_method!(fn(&self, url: String)),
     take_tile: qt_method!(fn(&self, url: String) -> QString),
+    flush_activities: qt_method!(fn(&mut self) -> bool),
+    is_loading_activities: qt_method!(fn(&self) -> bool),
 
     // Internal state
     locations: Vec<LocationRecord>,
@@ -55,6 +57,8 @@ pub struct RetrofitBridge {
     auto_sync_from_watch_enabled: bool,
     tile_cache_dir: PathBuf,
     pending_tiles: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
+    pending_activities: Arc<Mutex<Vec<(retrofit_core::convert::ActivitySummary, Vec<ActivityPoint>)>>>,
+    loading_activities: bool,
 }
 
 impl Default for RetrofitBridge {
@@ -101,6 +105,10 @@ impl Default for RetrofitBridge {
                 PathBuf::from(dir).join(".cache").join("harbour-retrofit").join("tiles")
             },
             pending_tiles: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            pending_activities: Arc::new(Mutex::new(Vec::new())),
+            loading_activities: false,
+            flush_activities: Default::default(),
+            is_loading_activities: Default::default(),
         }
     }
 }
@@ -320,75 +328,89 @@ impl RetrofitBridge {
     fn load_activities(&mut self) -> bool {
         if let Some(ref mount) = self.mount_path {
             let activity_dir = mount.join("GARMIN").join("ACTIVITY");
-            eprintln!("[bridge] load_activities: checking {}", activity_dir.display());
             if !activity_dir.exists() {
-                eprintln!("[bridge] load_activities: directory does not exist");
                 self.error_occurred("Activity directory not found on watch".to_string());
                 return false;
             }
 
             self.activities.clear();
             self.activity_points_cache.clear();
-            match std::fs::read_dir(&activity_dir) {
-                Ok(entries) => {
-                    let mut fit_files = Vec::new();
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
-                            fit_files.push(path);
-                        }
-                    }
-                    eprintln!("[bridge] load_activities: found {} .fit files", fit_files.len());
+            self.loading_activities = true;
 
-                    for path in fit_files {
-                        eprintln!("[bridge] load_activities: parsing {}", path.display());
-                        match std::fs::read(&path) {
-                            Ok(data) => {
-                                match retrofit_core::convert::parse_activity(&data) {
-                                    Ok((points, laps)) => {
-                                        let filename = path
-                                            .file_name()
-                                            .map(|f| f.to_string_lossy().to_string())
-                                            .unwrap_or_default();
-                                        let summary = retrofit_core::convert::summarize_activity(
-                                            &filename, &points, &laps,
-                                        );
-                                        eprintln!("[bridge] load_activities: loaded {} ({} points, {} laps)", 
-                                            filename, points.len(), laps.len());
-                                        self.activities.push(summary);
-                                        self.activity_points_cache.push(points);
-                                    }
-                                    Err(e) => {
-                                        eprintln!("[bridge] Failed to parse {}: {}", path.display(), e);
+            let pending = self.pending_activities.clone();
+
+            std::thread::spawn(move || {
+                match std::fs::read_dir(&activity_dir) {
+                    Ok(entries) => {
+                        let mut fit_files: Vec<_> = entries.flatten()
+                            .filter(|e| e.path().extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")))
+                            .map(|e| e.path())
+                            .collect();
+                        fit_files.sort();
+
+                        for path in fit_files {
+                            if let Ok(data) = std::fs::read(&path) {
+                                if let Ok((points, laps)) = retrofit_core::convert::parse_activity(&data) {
+                                    let filename = path.file_name()
+                                        .map(|f| f.to_string_lossy().to_string())
+                                        .unwrap_or_default();
+                                    let summary = retrofit_core::convert::summarize_activity(&filename, &points, &laps);
+                                    if let Ok(mut vec) = pending.lock() {
+                                        vec.push((summary, points));
                                     }
                                 }
                             }
-                            Err(e) => {
-                                eprintln!("[bridge] Failed to read {}: {}", path.display(), e);
-                            }
                         }
                     }
-                    // Sort by start time, newest first (keep points cache in sync)
-                    let mut paired: Vec<_> = self.activities.drain(..)
-                        .zip(self.activity_points_cache.drain(..))
-                        .collect();
-                    paired.sort_by(|a, b| b.0.start_time_unix.cmp(&a.0.start_time_unix));
-                    for (summary, points) in paired {
-                        self.activities.push(summary);
-                        self.activity_points_cache.push(points);
-                    }
-                    self.data_changed();
-                    true
+                    Err(_) => {}
                 }
-                Err(e) => {
-                    self.error_occurred(format!("Failed to read activity directory: {}", e));
-                    false
+                // Sentinel: loading complete
+                if let Ok(mut vec) = pending.lock() {
+                    vec.push((retrofit_core::convert::ActivitySummary {
+                        filename: String::new(),
+                        start_time_unix: 0,
+                        duration_s: 0.0,
+                        distance_m: 0.0,
+                        avg_speed_ms: 0.0,
+                        max_speed_ms: 0.0,
+                        avg_heart_rate: None,
+                        max_heart_rate: None,
+                        elevation_gain_m: 0.0,
+                        elevation_loss_m: 0.0,
+                        lap_count: 0,
+                    }, Vec::new()));
                 }
-            }
+            });
+            true
         } else {
             self.error_occurred("Watch not connected".to_string());
             false
         }
+    }
+
+    fn flush_activities(&mut self) -> bool {
+        let mut changed = false;
+        if let Ok(mut pending) = self.pending_activities.lock() {
+            while let Some((summary, points)) = pending.pop() {
+                if summary.filename.is_empty() && summary.start_time_unix == 0 {
+                    // Sentinel: loading complete
+                    self.loading_activities = false;
+                    changed = true;
+                    continue;
+                }
+                self.activities.push(summary);
+                self.activity_points_cache.push(points);
+                changed = true;
+            }
+        }
+        if changed {
+            self.data_changed();
+        }
+        changed
+    }
+
+    fn is_loading_activities(&self) -> bool {
+        self.loading_activities
     }
 
     /// Get number of loaded activities.
