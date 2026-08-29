@@ -117,11 +117,13 @@ Page {
         for (var i = 0; i < points.length; i++) {
             values.push(getPointMetric(points[i]) * config.scale)
         }
-        var minVal = values[0], maxVal = values[0]
-        for (var j = 1; j < values.length; j++) {
+        var minVal = values[0], maxVal = values[0], sum = 0
+        for (var j = 0; j < values.length; j++) {
             if (values[j] < minVal) minVal = values[j]
             if (values[j] > maxVal) maxVal = values[j]
+            sum += values[j]
         }
+        var avgVal = sum / values.length
         var range = maxVal - minVal
         if (range < 1) range = 1
         var pad = 4
@@ -148,11 +150,26 @@ Page {
             else ctx.lineTo(px, py)
         }
         ctx.stroke()
+        // Draw avg line
+        var avgY = h - pad - ((avgVal - minVal) / range) * plotH
+        ctx.strokeStyle = config.color
+        ctx.globalAlpha = 0.4
+        ctx.lineWidth = 1
+        ctx.setLineDash([4, 3])
+        ctx.beginPath()
+        ctx.moveTo(pad, avgY)
+        ctx.lineTo(pad + plotW, avgY)
+        ctx.stroke()
+        ctx.setLineDash([])
+        ctx.globalAlpha = 1.0
+
+        // Labels
         ctx.fillStyle = config.color
         ctx.font = "10px sans-serif"
         ctx.textAlign = "left"
-        ctx.fillText(maxVal.toFixed(0) + " " + config.unit, pad + 2, pad + 10)
-        ctx.fillText(minVal.toFixed(0), pad + 2, h - pad - 2)
+        ctx.fillText("max " + maxVal.toFixed(0) + " " + config.unit, pad + 2, pad + 10)
+        ctx.fillText("avg " + avgVal.toFixed(0), pad + plotW * 0.4, avgY - 3)
+        ctx.fillText("min " + minVal.toFixed(0), pad + 2, h - pad - 2)
     }
 
     Component.onCompleted: {
