@@ -14,6 +14,9 @@ pub mod mesg_num {
     pub const ACTIVITY: u16 = 34;
     pub const LOCATION: u16 = 29; // Garmin extension, non-standard
     pub const FILE_CREATOR: u16 = 49;
+    pub const USER_PROFILE: u16 = 3;
+    pub const DEVICE_INFO: u16 = 23;
+    pub const SPORT: u16 = 12;
 }
 
 /// FIT file type constants.
@@ -151,4 +154,26 @@ pub mod event_fields {
     pub const TIMESTAMP: u8 = 253;
     pub const EVENT: u8 = 0;
     pub const EVENT_TYPE: u8 = 1;
+}
+
+/// UserProfile field numbers.
+pub mod user_profile_fields {
+    pub const WEIGHT: u8 = 4;        // uint16, 0.01 kg units (100 = 1.00 kg)
+    pub const HEIGHT: u8 = 5;        // uint8, 0.01 m units (175 = 1.75 m)
+    pub const GENDER: u8 = 1;        // enum: 0=female, 1=male
+    pub const AGE: u8 = 6;           // uint8, years
+    pub const RESTING_HEART_RATE: u8 = 22; // uint8, bpm
+    pub const DEFAULT_MAX_HEART_RATE: u8 = 23; // uint8, bpm
+}
+
+/// DeviceInfo field numbers.
+pub mod device_info_fields {
+    pub const TIMESTAMP: u8 = 253;
+    pub const SERIAL_NUMBER: u8 = 0;  // uint32z
+    pub const MANUFACTURER: u8 = 1;   // uint16
+    pub const PRODUCT: u8 = 2;        // uint16
+    pub const SOFTWARE_VERSION: u8 = 5; // uint16 (scale 100)
+    pub const HARDWARE_VERSION: u8 = 6; // uint8
+    pub const BATTERY_VOLTAGE: u8 = 10; // uint16 (scale 256)
+    pub const BATTERY_STATUS: u8 = 11;  // enum
 }

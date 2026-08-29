@@ -1,0 +1,9 @@
+[package]
+name = "tile-test"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+minreq = { version = "=2.11.0", features = ["https-rustls"] }
