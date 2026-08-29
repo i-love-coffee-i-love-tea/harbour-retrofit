@@ -26,7 +26,7 @@ Page {
                 onClicked: pageStack.push(Qt.resolvedUrl("NewLocationPage.qml"))
             }
             MenuItem {
-                text: "Map View"
+                text: "Locations"
                 enabled: bridge.locations_count > 0
                 onClicked: pageStack.push(Qt.resolvedUrl("LocationMapPage.qml"))
             }
@@ -82,37 +82,44 @@ Page {
                 }
             }
 
-            // Locations section
-            SectionHeader {
-                text: "Locations (" + bridge.locations_count + ")"
-            }
+            // Quick actions
+            Grid {
+                width: parent.width
+                columns: 2
+                spacing: Theme.paddingMedium
+                leftPadding: Theme.horizontalPageMargin
+                rightPadding: Theme.horizontalPageMargin
+                topPadding: Theme.paddingLarge
 
-            Repeater {
-                model: bridge.locations_count
+                Repeater {
+                    model: [
+                        { "label": "Locations",     "page": "LocationMapPage.qml",  "enabled": bridge.locations_count > 0 },
+                        { "label": "Add Location",  "page": "NewLocationPage.qml",  "enabled": true },
+                        { "label": "New Course",     "page": "NewCoursePage.qml",    "enabled": true },
+                        { "label": "Activities",     "page": "ActivityPage.qml",     "enabled": bridge.watch_connected },
+                        { "label": "Settings",       "page": "SettingsPage.qml",     "enabled": true },
+                        { "label": "About",          "page": "AboutPage.qml",        "enabled": true }
+                    ]
 
-                delegate: ListItem {
-                    contentHeight: Theme.itemSizeMedium
+                    delegate: Rectangle {
+                        width: (parent.width - Theme.horizontalPageMargin * 2 - Theme.paddingMedium) / 2
+                        height: Theme.itemSizeMedium
+                        radius: Theme.paddingMedium
+                        color: modelData.enabled ? Theme.highlightBackgroundColor : Theme.overlayBackgroundColor
+                        opacity: modelData.enabled ? 0.8 : 0.3
 
-                    Label {
-                        anchors.left: parent.left
-                        anchors.leftMargin: Theme.horizontalPageMargin
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: {
-                            var details = bridge.location_details(index)
-                            return details.name || "Location " + index
+                        Label {
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            color: Theme.primaryColor
+                            font.pixelSize: Theme.fontSizeMedium
                         }
-                        color: Theme.primaryColor
-                    }
 
-                    onClicked: {
-                        var details = bridge.location_details(index)
-                        pageStack.push(Qt.resolvedUrl("LocationDetailPage.qml"), {
-                            locationIndex: index,
-                            locationName: details.name || "",
-                            locationLat: details.lat || 0,
-                            locationLon: details.lon || 0,
-                            locationElevation: details.elevation || 0
-                        })
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: modelData.enabled
+                            onClicked: pageStack.push(Qt.resolvedUrl(modelData.page))
+                        }
                     }
                 }
             }

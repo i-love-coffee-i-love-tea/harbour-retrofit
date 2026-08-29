@@ -93,11 +93,18 @@ Page {
             ctx.fill()
         }
 
+        Timer {
+            id: repaintTimer
+            interval: 50
+            repeat: false
+            onTriggered: pinCanvas.requestPaint()
+        }
+
         Connections {
             target: map
-            function onCenterLatChanged() { pinCanvas.requestPaint() }
-            function onCenterLonChanged() { pinCanvas.requestPaint() }
-            function onZoomLevelChanged() { pinCanvas.requestPaint() }
+            onCenterLatChanged: repaintTimer.restart()
+            onCenterLonChanged: repaintTimer.restart()
+            onZoomLevelChanged: repaintTimer.restart()
         }
     }
 

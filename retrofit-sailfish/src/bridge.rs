@@ -44,7 +44,7 @@ pub struct RetrofitBridge {
     all_location_coords: qt_method!(fn(&self) -> QVariantList),
     add_course: qt_method!(fn(&mut self, name: String, points: QVariantList) -> bool),
     request_tile: qt_method!(fn(&self, url: String)),
-    take_tile: qt_method!(fn(&self, url: String) -> String),
+    take_tile: qt_method!(fn(&self, url: String) -> QString),
 
     // Internal state
     locations: Vec<LocationRecord>,
@@ -512,7 +512,6 @@ impl RetrofitBridge {
         {
             let mut pending = self.pending_tiles.lock().unwrap();
             if pending.contains_key(&url) {
-                eprintln!("[tile] already in-flight: {}", url);
                 return; // already in-flight
             }
             pending.insert(url.clone(), None);
@@ -522,44 +521,62 @@ impl RetrofitBridge {
         let pending = self.pending_tiles.clone();
         let tile_cache_dir = self.tile_cache_dir.clone();
         let url_clone = url.clone();
+        let log_path = self.tile_cache_dir.join("../tile-debug.log");
         std::thread::spawn(move || {
-            let result = match minreq::get(&url_clone)
-                .with_header("User-Agent", "RetroFIT/0.1 (Sailfish OS; map tiles)")
-                .send()
-            {
-                Ok(resp) => {
-                    let bytes = resp.into_bytes();
-                    // Validate: must be a PNG (magic bytes) and at least 1KB
-                    let is_png = bytes.len() > 8
-                        && bytes[0] == 0x89
-                        && bytes[1] == 0x50  // 'P'
-                        && bytes[2] == 0x4E  // 'N'
-                        && bytes[3] == 0x47; // 'G'
-                    if !is_png {
-                        eprintln!("[tile] not a PNG ({} bytes): {}", bytes.len(), url_clone);
-                        return;
-                    }
-                    let path = tile_cache_dir.join(&path_suffix);
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    match std::fs::write(&path, &bytes) {
-                        Ok(_) => {
-                            let mut map = pending.lock().unwrap();
-                            map.insert(url_clone, Some(path.to_string_lossy().to_string()));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = std::fs::write(&log_path, format!("downloading: {}\n", url_clone));
+                match minreq::get(&url_clone)
+                    .with_header("User-Agent", "RetroFIT/0.1 (Sailfish OS; map tiles)")
+                    .with_timeout(30)
+                    .send()
+                {
+                    Ok(resp) => {
+                        let bytes = resp.into_bytes();
+                        let _ = std::fs::write(&log_path, format!("got {} bytes\n", bytes.len()));
+                        let is_png = bytes.len() > 8
+                            && bytes[0] == 0x89
+                            && bytes[1] == 0x50
+                            && bytes[2] == 0x4E
+                            && bytes[3] == 0x47;
+                        if !is_png {
+                            let _ = std::fs::write(&log_path, format!("not PNG: {} bytes\n", bytes.len()));
+                            return false;
                         }
-                        Err(e) => {
-                            eprintln!("[tile] write failed: {}", e);
+                        let path = tile_cache_dir.join(&path_suffix);
+                        if let Some(parent) = path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
                         }
+                        match std::fs::write(&path, &bytes) {
+                            Ok(_) => {
+                                let mut map = pending.lock().unwrap();
+                                map.insert(url_clone.clone(), Some(path.to_string_lossy().to_string()));
+                                let _ = std::fs::write(&log_path, format!("saved: {}\n", path.display()));
+                                return true;
+                            }
+                            Err(e) => {
+                                let _ = std::fs::write(&log_path, format!("write failed: {}\n", e));
+                            }
+                        }
+                        false
                     }
-                    return;
+                    Err(e) => {
+                        let _ = std::fs::write(&log_path, format!("download failed: {}\n", e));
+                        false
+                    }
+                }
+            }));
+            match result {
+                Ok(true) => {}
+                Ok(false) => {
+                    let mut map = pending.lock().unwrap();
+                    map.insert(url_clone, None);
                 }
                 Err(e) => {
-                    eprintln!("[tile] download failed: {}: {}", url_clone, e);
+                    let _ = std::fs::write(&log_path, format!("panic: {:?}\n", e));
+                    let mut map = pending.lock().unwrap();
+                    map.insert(url_clone, None);
                 }
-            };
-            let mut map = pending.lock().unwrap();
-            map.insert(url_clone, None);
+            }
         });
     }
 
@@ -591,7 +608,7 @@ impl RetrofitBridge {
 
     /// Check if a tile is ready. Returns local path if available, empty string otherwise.
     /// For cached tiles, returns immediately. For in-flight downloads, checks the pending map.
-    fn take_tile(&self, url: String) -> String {
+    fn take_tile(&self, url: String) -> QString {
         // Check cache first
         let path_suffix = url
             .split("://")
@@ -599,16 +616,20 @@ impl RetrofitBridge {
             .map(|s| s.splitn(2, '/').nth(1).unwrap_or(s))
             .unwrap_or(&url);
         let cache_path = self.tile_cache_dir.join(path_suffix);
-        if Self::is_valid_tile_cache(&cache_path) {
-            return cache_path.to_string_lossy().to_string();
+        let valid = Self::is_valid_tile_cache(&cache_path);
+        let _ = std::fs::write(self.tile_cache_dir.join("debug.log"),
+            format!("url={} suffix={} path={} exists={} valid={}\n",
+                url, path_suffix, cache_path.display(), cache_path.exists(), valid));
+        if valid {
+            return cache_path.to_string_lossy().to_string().into();
         }
         // Check if download completed
         let mut map = self.pending_tiles.lock().unwrap();
         if let Some(Some(path)) = map.get(&url) {
             let result = path.clone();
             map.remove(&url);
-            return result;
+            return result.into();
         }
-        String::new()
+        QString::default()
     }
 }

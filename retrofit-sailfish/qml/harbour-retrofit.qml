@@ -8,7 +8,10 @@ ApplicationWindow {
     id: app
     _defaultPageOrientations: Orientation.All
 
-    Component.onCompleted: pageStack.forceActiveFocus()
+    Component.onCompleted: {
+        pageStack.forceActiveFocus()
+        bridge.check_watch()
+    }
 
     Connections {
         target: RootApp

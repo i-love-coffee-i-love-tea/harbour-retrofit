@@ -24,13 +24,24 @@ Item {
         interval: 200
         running: !tile.tileLoaded && typeof bridge !== "undefined"
         repeat: true
+        property int pollCount: 0
         onTriggered: {
+            pollCount++
             var path = bridge.take_tile(tileUrl)
             if (path.length > 0) {
+                console.log("TILE: got path=" + path + " for " + tileUrl)
                 tileImage.source = "file://" + path
                 tile.tileLoaded = true
+            } else if (pollCount <= 3 || pollCount % 25 === 0) {
+                console.log("TILE: still waiting for " + tileUrl + " (poll " + pollCount + ")")
             }
         }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: "#4400ff00"
+        visible: !tile.tileLoaded
     }
 
     Image {
@@ -40,5 +51,9 @@ Item {
         smooth: false
         cache: true
         asynchronous: true
+        onStatusChanged: {
+            if (status === Image.Error) console.log("TILE: image error for " + tileUrl)
+            if (status === Image.Ready) console.log("TILE: image ready " + tileUrl + " " + width + "x" + height)
+        }
     }
 }

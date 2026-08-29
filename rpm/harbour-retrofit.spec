@@ -68,7 +68,7 @@ Exec=%{name}
 Name=RetroFIT
 
 [X-Sailjail]
-Permissions=RemovableMedia
+Permissions=Internet RemovableMedia UserDirs
 OrganizationName=org.gobuki
 ApplicationName=harbour-retrofit
 EOF

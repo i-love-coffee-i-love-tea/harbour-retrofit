@@ -72,13 +72,6 @@ Page {
 
     function loadActivity() {
         activityPoints = bridge.activity_points(activityIndex)
-        if (activityPoints.length > 0) {
-            var coords = []
-            for (var i = 0; i < activityPoints.length; i++) {
-                coords.push(QtPositioning.coordinate(activityPoints[i].lat, activityPoints[i].lon))
-            }
-            map.fitToCoordinates(coords)
-        }
         trackCanvas.requestPaint()
     }
 
@@ -146,11 +139,19 @@ Page {
             }
         }
 
+        Timer {
+            id: repaintTimer
+            interval: 50
+            repeat: false
+            onTriggered: trackCanvas.requestPaint()
+        }
+
         Connections {
             target: map
-            function onCenterLatChanged() { trackCanvas.requestPaint() }
-            function onCenterLonChanged() { trackCanvas.requestPaint() }
-            function onZoomLevelChanged() { trackCanvas.requestPaint() }
+            onCenterLatChanged: repaintTimer.restart()
+            onCenterLonChanged: repaintTimer.restart()
+            onZoomLevelChanged: repaintTimer.restart()
+        }
         }
     }
 
