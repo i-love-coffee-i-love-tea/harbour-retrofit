@@ -10,6 +10,7 @@ Page {
     property int selectedActivity: -1
     property bool landscape: width > height
     property string plotMetric: "speed"
+    property real scrubPosition: -1
     property var trackColors: ["#cc0000", "#0066cc", "#009933", "#cc6600", "#9900cc", "#009999", "#cc0066", "#666600"]
 
     function mc(key) {
@@ -58,10 +59,13 @@ Page {
         }
         activeMap.centerLat = (minLat + maxLat) / 2
         activeMap.centerLon = (minLon + maxLon) / 2
-        var span = Math.max(maxLat - minLat, maxLon - minLon)
-        if (span > 0) {
-            activeMap.zoomLevel = Math.min(16, Math.max(5, Math.floor(-Math.log(span) / Math.LN2 + 7)))
-        }
+        var latSpan = maxLat - minLat
+        var lonSpan = maxLon - minLon
+        var cosLat = Math.cos(activeMap.centerLat * Math.PI / 180)
+        if (cosLat < 0.1) cosLat = 0.1
+        var zoomW = Math.log2(360 / (lonSpan / cosLat)) - 1
+        var zoomH = Math.log2(360 / latSpan) - 1
+        activeMap.zoomLevel = Math.min(18, Math.max(5, Math.floor(Math.min(zoomW, zoomH))))
         activeMap.scheduleTileUpdate()
         repaintAll()
     }
@@ -81,6 +85,14 @@ Page {
         if (plotMetric === "elevation") return point.elevation
         if (plotMetric === "temperature") return point.temperature
         return 0
+    }
+
+    function updateScrub(mouseX, canvasWidth) {
+        var pad = 4
+        var plotW = canvasWidth - pad * 2
+        if (plotW <= 0) return
+        scrubPosition = Math.max(0, Math.min(1, (mouseX - pad) / plotW))
+        repaintAll()
     }
 
     function paintTracks(ctx, activeMap) {
@@ -103,6 +115,23 @@ Page {
             ctx.stroke()
         }
         ctx.globalAlpha = 1.0
+
+        // Scrub marker on map
+        if (scrubPosition >= 0 && selectedActivity >= 0 && loadedTracks[selectedActivity]) {
+            var pts = loadedTracks[selectedActivity]
+            var si = Math.min(Math.floor(scrubPosition * (pts.length - 1)), pts.length - 1)
+            var sp = pts[si]
+            var spx = activeMap.latLonToPixel(sp.lat, sp.lon)
+            ctx.beginPath()
+            ctx.arc(spx.x, spx.y, 10, 0, Math.PI * 2)
+            ctx.fillStyle = "#ffffff"
+            ctx.globalAlpha = 0.8
+            ctx.fill()
+            ctx.strokeStyle = trackColors[selectedActivity % trackColors.length]
+            ctx.lineWidth = 3
+            ctx.globalAlpha = 1.0
+            ctx.stroke()
+        }
     }
 
     function paintPlot(ctx) {
@@ -150,31 +179,63 @@ Page {
             else ctx.lineTo(px, py)
         }
         ctx.stroke()
-        // Draw avg line
-        var avgY = h - pad - ((avgVal - minVal) / range) * plotH
-        ctx.strokeStyle = config.color
-        ctx.globalAlpha = 0.4
-        ctx.lineWidth = 1
-        ctx.setLineDash([4, 3])
-        ctx.beginPath()
-        ctx.moveTo(pad, avgY)
-        ctx.lineTo(pad + plotW, avgY)
-        ctx.stroke()
-        ctx.setLineDash([])
-        ctx.globalAlpha = 1.0
-
         // Labels
-        ctx.fillStyle = config.color
-        ctx.font = "10px sans-serif"
-        ctx.textAlign = "left"
-        ctx.fillText("max " + maxVal.toFixed(0) + " " + config.unit, pad + 2, pad + 10)
-        ctx.fillText("avg " + avgVal.toFixed(0), pad + plotW * 0.4, avgY - 3)
-        ctx.fillText("min " + minVal.toFixed(0), pad + 2, h - pad - 2)
+        ctx.fillStyle = "#ffffff"
+        ctx.font = "bold 20px sans-serif"
+        ctx.textAlign = "right"
+        ctx.fillText("max " + maxVal.toFixed(1) + " " + config.unit, pad + plotW - 2, pad + 20)
+        ctx.fillText("avg " + avgVal.toFixed(1) + " " + config.unit, pad + plotW - 2, pad + (h - pad * 2) / 2)
+        ctx.fillText("min " + minVal.toFixed(1) + " " + config.unit, pad + plotW - 2, h - pad - 2)
+
+        // Scrub line
+        if (scrubPosition >= 0) {
+            var sx = pad + scrubPosition * plotW
+            var si = Math.min(Math.floor(scrubPosition * (values.length - 1)), values.length - 1)
+            var sv = values[si]
+            var sy = h - pad - ((sv - minVal) / range) * plotH
+
+            ctx.strokeStyle = "#ffffff"
+            ctx.globalAlpha = 0.7
+            ctx.lineWidth = 1
+            ctx.beginPath()
+            ctx.moveTo(sx, pad)
+            ctx.lineTo(sx, h - pad)
+            ctx.stroke()
+
+            ctx.beginPath()
+            ctx.arc(sx, sy, 5, 0, Math.PI * 2)
+            ctx.fillStyle = "#ffffff"
+            ctx.globalAlpha = 0.9
+            ctx.fill()
+
+            ctx.globalAlpha = 1.0
+            ctx.fillStyle = "#ffffff"
+            ctx.font = "bold 18px sans-serif"
+            ctx.textAlign = "left"
+            ctx.fillText(sv.toFixed(1) + " " + config.unit, sx + 8, pad + 18)
+        }
     }
 
     Component.onCompleted: {
-        bridge.load_activities()
         loadSummaries()
+        if (activitySummaries.length === 0) {
+            bridge.load_activities()
+            pollTimer.start()
+        }
+    }
+
+    Timer {
+        id: pollTimer
+        interval: 200
+        repeat: true
+        onTriggered: {
+            if (bridge.flush_activities()) {
+                loadSummaries()
+            }
+            if (!bridge.is_loading_activities()) {
+                pollTimer.stop()
+            }
+        }
     }
 
     Connections {
@@ -240,6 +301,13 @@ Page {
                 anchors.bottom: parent.bottom
                 renderStrategy: Canvas.Cooperative
                 onPaint: paintPlot(getContext("2d"))
+            }
+
+            MouseArea {
+                anchors.fill: plotCanvas
+                preventStealing: true
+                onPressed: updateScrub(mouse.x, plotCanvas.width)
+                onPositionChanged: updateScrub(mouse.x, plotCanvas.width)
             }
 
             Row {
@@ -401,6 +469,13 @@ Page {
                     anchors.bottom: parent.bottom
                     renderStrategy: Canvas.Cooperative
                     onPaint: paintPlot(getContext("2d"))
+                }
+
+                MouseArea {
+                    anchors.fill: plotCanvasLandscape
+                    preventStealing: true
+                    onPressed: updateScrub(mouse.x, plotCanvasLandscape.width)
+                    onPositionChanged: updateScrub(mouse.x, plotCanvasLandscape.width)
                 }
 
                 Row {
