@@ -14,9 +14,9 @@ Item {
 
     // Tile configuration
     property int tileSize: 256
-    property int zoomLevel: 10
-    property real centerLat: 52.52
-    property real centerLon: 13.405
+    property int zoomLevel: 7
+    property real centerLat: 50.0
+    property real centerLon: 9.0
 
     // Signals
     signal pointPlaced(real lat, real lon)
@@ -24,28 +24,6 @@ Item {
     signal mapClicked(real lat, real lon)
 
     // Public methods
-    function fitToCoordinates(coords) {
-        if (coords.length === 0) return
-        var minLat = 90, maxLat = -90, minLon = 180, maxLon = -180
-        for (var i = 0; i < coords.length; i++) {
-            var c = coords[i]
-            if (c.latitude < minLat) minLat = c.latitude
-            if (c.latitude > maxLat) maxLat = c.latitude
-            if (c.longitude < minLon) minLon = c.longitude
-            if (c.longitude > maxLon) maxLon = c.longitude
-        }
-        centerLat = (minLat + maxLat) / 2
-        centerLon = (minLon + maxLon) / 2
-
-        var latSpan = maxLat - minLat
-        var lonSpan = maxLon - minLon
-        var span = Math.max(latSpan, lonSpan)
-        if (span > 0) {
-            zoomLevel = Math.min(18, Math.max(2, Math.floor(-Math.log(span) / Math.LN2 + 7)))
-        }
-        scheduleTileUpdate()
-    }
-
     function centerOn(lat, lon, zoom) {
         centerLat = lat
         centerLon = lon
@@ -232,6 +210,7 @@ Item {
         MouseArea {
             id: gestureArea
             anchors.fill: parent
+            preventStealing: true
             property real lastX: 0
             property real lastY: 0
             property real pressX: 0
@@ -262,7 +241,7 @@ Item {
 
                     lastX = mouse.x
                     lastY = mouse.y
-                    scheduleTileUpdate()
+                    updateTiles()
                 }
             }
 

@@ -110,11 +110,18 @@ Page {
             }
         }
 
+        Timer {
+            id: repaintTimer
+            interval: 50
+            repeat: false
+            onTriggered: courseCanvas.requestPaint()
+        }
+
         Connections {
             target: map
-            function onCenterLatChanged() { courseCanvas.requestPaint() }
-            function onCenterLonChanged() { courseCanvas.requestPaint() }
-            function onZoomLevelChanged() { courseCanvas.requestPaint() }
+            onCenterLatChanged: repaintTimer.restart()
+            onCenterLonChanged: repaintTimer.restart()
+            onZoomLevelChanged: repaintTimer.restart()
         }
     }
 
