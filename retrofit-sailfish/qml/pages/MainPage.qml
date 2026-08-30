@@ -43,21 +43,15 @@ Page {
                 text: "Sync from Device"
                 enabled: bridge.watch_connected
                 onClicked: {
-                    if (bridge.sync_from_watch()) {
-                        notification.text = "Locations loaded from device"
-                        notification.show()
-                    }
+                    bridge.sync_from_watch()
+                    bridge.load_activities()
+                    bridge.load_courses()
                 }
             }
             MenuItem {
                 text: "Sync to Device"
-                enabled: bridge.watch_connected && bridge.locations_count > 0
-                onClicked: {
-                    if (bridge.sync_to_watch()) {
-                        notification.text = "Locations saved to device"
-                        notification.show()
-                    }
-                }
+                enabled: bridge.watch_connected
+                onClicked: bridge.sync_to_watch()
             }
         }
 
@@ -97,6 +91,15 @@ Page {
                 onClicked: bridge.open_storage_settings()
             }
 
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                text: bridge.sync_status
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeSmall
+                visible: bridge.sync_status !== ""
+            }
+
             // Quick actions
             Grid {
                 width: parent.width
@@ -111,7 +114,7 @@ Page {
                         { "label": "Locations" + (bridge.locations_count > 0 ? " (" + bridge.locations_count + ")" : ""), "icon": "icon-m-location", "page": "LocationMapPage.qml", "enabled": bridge.locations_count > 0 },
                         { "label": "Add Location",  "icon": "icon-m-add",     "page": "NewLocationPage.qml",  "enabled": true },
                         { "label": "New Course",     "icon": "icon-m-add",     "page": "NewCoursePage.qml",    "enabled": true },
-                        { "label": "Activities" + (bridge.activity_count > 0 ? " (" + bridge.activity_count + ")" : ""), "icon": "icon-m-clock", "page": "ActivitiesMapPage.qml", "enabled": bridge.watch_connected },
+                        { "label": "Activities" + (bridge.activity_count > 0 ? " (" + bridge.activity_count + ")" : ""), "icon": "icon-m-clock", "page": "ActivitiesMapPage.qml", "enabled": true },
                         { "label": "Device",         "icon": "icon-m-watch",   "page": "DevicePage.qml",       "enabled": true },
                         { "label": "Settings",       "icon": "icon-m-setting", "page": "SettingsPage.qml",     "enabled": true },
                         { "label": "About",          "icon": "icon-m-about",   "page": "AboutPage.qml",        "enabled": true }
