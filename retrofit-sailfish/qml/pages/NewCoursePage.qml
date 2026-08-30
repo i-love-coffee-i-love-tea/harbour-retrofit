@@ -7,6 +7,8 @@ Page {
 
     property var coursePoints: []
     property int pointCount: coursePoints.length
+    property var searchResults: []
+    property bool searching: false
 
     function addPoint(lat, lon) {
         coursePoints.push({"lat": lat, "lon": lon})
@@ -29,6 +31,27 @@ Page {
         notification.text = "Course saved with " + coursePoints.length + " points"
         notification.show()
         pageStack.pop()
+    }
+
+    function doSearch(query) {
+        if (query.length < 2) {
+            searchResults = []
+            return
+        }
+        searching = true
+        searchResults = bridge.search_places(query)
+        searching = false
+    }
+
+    function selectSearchResult(index) {
+        var result = searchResults[index]
+        map.centerLat = result.lat
+        map.centerLon = result.lon
+        map.zoomLevel = 14
+        map.updateTiles()
+        searchResults = []
+        searchField.text = result.displayName
+        searchField.focus = false
     }
 
     Column {
@@ -145,19 +168,81 @@ Page {
             spacing: Theme.paddingSmall
 
             TextField {
+                id: searchField
+                width: parent.width
+                placeholderText: "Search place or coordinates"
+                label: "Search"
+                EnterKey.iconSource: "image://theme/icon-m-enter-accept"
+                EnterKey.onClicked: {
+                    doSearch(text)
+                    focus = false
+                }
+                onTextChanged: {
+                    if (text.length >= 3) {
+                        searchDebounce.restart()
+                    } else {
+                        searchResults = []
+                    }
+                }
+            }
+
+            Timer {
+                id: searchDebounce
+                interval: 500
+                onTriggered: doSearch(searchField.text)
+            }
+
+            // Search results
+            ListView {
+                width: parent.width
+                height: Math.min(searchResults.length * Theme.itemSizeSmall, parent.parent.parent.height * 0.3)
+                visible: searchResults.length > 0
+                clip: true
+                model: searchResults
+                delegate: BackgroundItem {
+                    width: parent.width
+                    height: Theme.itemSizeSmall
+                    onClicked: selectSearchResult(index)
+                    Label {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Theme.horizontalPageMargin
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.horizontalPageMargin
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.displayName
+                        color: highlighted ? Theme.highlightColor : Theme.primaryColor
+                        font.pixelSize: Theme.fontSizeSmall
+                        truncationMode: TruncationMode.Fade
+                    }
+                }
+            }
+
+            TextField {
                 id: nameField
                 width: parent.width
                 placeholderText: "Course name"
                 label: "Name"
+                visible: searchResults.length === 0
                 EnterKey.iconSource: "image://theme/icon-m-enter-accept"
                 EnterKey.onClicked: focus = false
             }
 
-            Button {
+            Row {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Save Course"
-                enabled: pointCount >= 2
-                onClicked: saveCourse()
+                spacing: Theme.paddingMedium
+                visible: searchResults.length === 0
+
+                Button {
+                    text: "Undo"
+                    enabled: pointCount > 0
+                    onClicked: undoPoint()
+                }
+
+                Button {
+                    text: "Save Course"
+                    enabled: pointCount >= 2
+                    onClicked: saveCourse()
+                }
             }
         }
     }

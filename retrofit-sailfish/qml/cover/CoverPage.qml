@@ -17,7 +17,7 @@ CoverBackground {
         }
 
         Label {
-            text: bridge.watch_connected ? "Watch connected" : "No watch"
+            text: bridge.watch_connected ? "Device connected" : "No device"
             font.pixelSize: Theme.fontSizeSmall
             color: Theme.secondaryHighlightColor
             anchors.horizontalCenter: parent.horizontalCenter

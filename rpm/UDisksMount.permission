@@ -1,0 +1,11 @@
+# -*- mode: sh -*-
+
+# x-sailjail-translation-catalog =
+# x-sailjail-translation-key-description = permission-la-udisks_mount
+# x-sailjail-description = Mount removable storage
+# x-sailjail-translation-key-long-description = permission-la-udisks_mount_description
+# x-sailjail-long-description = Mount USB storage devices (e.g. Garmin watch)
+
+### Allow mounting/unmounting via UDisks2
+dbus-system.call org.freedesktop.UDisks2=org.freedesktop.UDisks2.Filesystem.Mount@*
+dbus-system.call org.freedesktop.UDisks2=org.freedesktop.UDisks2.Filesystem.Unmount@*

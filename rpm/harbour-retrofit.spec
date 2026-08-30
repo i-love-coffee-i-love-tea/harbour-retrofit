@@ -1,7 +1,7 @@
 Name:       harbour-retrofit
 Summary:    RetroFIT — Garmin FIT file manager
 Version:    0.1.0
-Release:    60
+Release:    126
 Group:      Utilities
 License:    MIT
 URL:        https://github.com/gobuki/retrofit
@@ -69,6 +69,8 @@ Name=RetroFIT
 
 [X-Sailjail]
 Permissions=Internet RemovableMedia UserDirs
+DBusSystemTalk=org.freedesktop.UDisks2
+PrivateBin=harbour-retrofit
 OrganizationName=org.gobuki
 ApplicationName=harbour-retrofit
 EOF

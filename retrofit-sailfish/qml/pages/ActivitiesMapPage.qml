@@ -7,18 +7,76 @@ Page {
 
     property var activitySummaries: []
     property var loadedTracks: ({})
+    property var loadedEvents: ({})
     property int selectedActivity: -1
     property bool landscape: width > height
     property string plotMetric: "speed"
     property real scrubPosition: -1
+    property bool showEvents: false
     property var trackColors: ["#cc0000", "#0066cc", "#009933", "#cc6600", "#9900cc", "#009999", "#cc0066", "#666600"]
+    property var metricDefs: []
+    property var filteredMetricDefs: metricDefs
 
     function mc(key) {
-        if (key === "speed") return { "label": "Speed", "unit": "km/h", "color": "#00cc66", "scale": 3.6 }
-        if (key === "hr") return { "label": "HR", "unit": "bpm", "color": "#cc0000", "scale": 1.0 }
-        if (key === "elevation") return { "label": "Elev", "unit": "m", "color": "#0066cc", "scale": 1.0 }
-        if (key === "temperature") return { "label": "Temp", "unit": "°C", "color": "#cc6600", "scale": 1.0 }
-        return { "label": key, "unit": "", "color": "#888888", "scale": 1.0 }
+        if (key === "speed") return { "label": "Speed", "unit": "km/h", "color": "#00cc66", "displayScale": 3.6 }
+        if (key === "hr") return { "label": "HR", "unit": "bpm", "color": "#cc0000", "displayScale": 1.0 }
+        if (key === "elevation") return { "label": "Elev", "unit": "m", "color": "#0066cc", "displayScale": 1.0 }
+        if (key === "temperature") return { "label": "Temp", "unit": "\u00b0C", "color": "#cc6600", "displayScale": 1.0 }
+        if (key === "cadence") return { "label": "Cadence", "unit": "spm", "color": "#9900cc", "displayScale": 1.0 }
+        if (key === "power") return { "label": "Power", "unit": "W", "color": "#ff6600", "displayScale": 1.0 }
+        return { "label": key, "unit": "", "color": "#888888", "displayScale": 1.0 }
+    }
+
+    function metricConfig(key) {
+        return mc(key)
+    }
+
+    function updateFilteredMetrics(points) {
+        if (!points || points.length === 0) {
+            filteredMetricDefs = metricDefs
+            return
+        }
+        // Check which metric keys have non-zero data in the track
+        var available = {}
+        for (var i = 0; i < points.length; i++) {
+            var p = points[i]
+            for (var j = 0; j < metricDefs.length; j++) {
+                var key = metricDefs[j].key
+                if (!available[key] && p[key] !== undefined && p[key] !== 0) {
+                    available[key] = true
+                }
+            }
+        }
+        var filtered = []
+        for (var k = 0; k < metricDefs.length; k++) {
+            if (available[metricDefs[k].key]) {
+                filtered.push(metricDefs[k])
+            }
+        }
+        filteredMetricDefs = filtered
+    }
+
+    property int _pendingExportIndex: -1
+    property string _pendingExportFormat: ""
+    property string _pendingExportFilename: ""
+
+    function openExport(activityIndex, format, filename) {
+        _pendingExportIndex = activityIndex
+        _pendingExportFormat = format
+        _pendingExportFilename = filename
+        exportTimer.start()
+    }
+
+    Timer {
+        id: exportTimer
+        interval: 1
+        onTriggered: {
+            pageStack.push(Qt.resolvedUrl("ExportPage.qml"), {
+                "activityIndex": _pendingExportIndex,
+                "exportFormat": _pendingExportFormat,
+                "defaultFilename": _pendingExportFilename
+            })
+        }
     }
 
     function loadSummaries() {
@@ -31,8 +89,10 @@ Page {
     }
 
     function loadTrack(index) {
-        if (loadedTracks[index] !== undefined) return
+        if (loadedTracks[index] !== undefined && loadedEvents[index] !== undefined) return
         loadedTracks[index] = bridge.activity_points(index)
+        loadedEvents[index] = bridge.activity_events(index)
+        console.log("Loaded " + loadedEvents[index].length + " events for activity " + index)
         repaintAll()
     }
 
@@ -48,6 +108,7 @@ Page {
         selectedActivity = index
         var points = loadedTracks[index]
         if (!points || points.length === 0) return
+        updateFilteredMetrics(points)
         var activeMap = landscape ? mapLandscape : map
         console.log("ACT: landscape=" + landscape + " activeMap=" + activeMap + " map=" + map + " mapLandscape=" + mapLandscape)
         var minLat = 90, maxLat = -90, minLon = 180, maxLon = -180
@@ -86,11 +147,7 @@ Page {
     }
 
     function getPointMetric(point) {
-        if (plotMetric === "speed") return point.speed
-        if (plotMetric === "hr") return point.hr
-        if (plotMetric === "elevation") return point.elevation
-        if (plotMetric === "temperature") return point.temperature
-        return 0
+        return point[plotMetric] || 0
     }
 
     function updateScrub(mouseX, canvasWidth) {
@@ -147,10 +204,11 @@ Page {
         if (selectedActivity < 0 || !loadedTracks[selectedActivity]) return
         var points = loadedTracks[selectedActivity]
         if (points.length < 2) return
-        var config = mc(plotMetric)
+        var config = metricConfig(plotMetric)
+        var scale = config.displayScale || 1.0
         var values = []
         for (var i = 0; i < points.length; i++) {
-            values.push(getPointMetric(points[i]) * config.scale)
+            values.push(getPointMetric(points[i]) * scale)
         }
         var minVal = values[0], maxVal = values[0], sum = 0
         for (var j = 0; j < values.length; j++) {
@@ -220,9 +278,60 @@ Page {
             ctx.textAlign = "left"
             ctx.fillText(sv.toFixed(1) + " " + config.unit, sx + 8, pad + 18)
         }
+
+        // Event markers
+        if (showEvents && loadedEvents[selectedActivity]) {
+            var events = loadedEvents[selectedActivity]
+            var firstTs = points[0].timestamp || 0
+            var lastTs = points[points.length - 1].timestamp || 1
+            var tsRange = lastTs - firstTs
+            if (tsRange > 0) {
+                for (var ei = 0; ei < events.length; ei++) {
+                    var evt = events[ei]
+                    var ex = pad + ((evt.timestamp - firstTs) / tsRange) * plotW
+                    if (ex >= pad && ex <= pad + plotW) {
+                        // Vertical line
+                        ctx.strokeStyle = "#ffcc00"
+                        ctx.globalAlpha = 0.4
+                        ctx.lineWidth = 1
+                        ctx.beginPath()
+                        ctx.moveTo(ex, pad)
+                        ctx.lineTo(ex, h - pad)
+                        ctx.stroke()
+                        ctx.globalAlpha = 1.0
+                        var iconY = pad + 2
+                        var iconSize = 14
+                        if (evt.eventType === 0 && evt.eventAction === 0) {
+                            // Timer start — right arrow (play)
+                            ctx.fillStyle = "#00ff00"
+                            ctx.beginPath()
+                            ctx.moveTo(ex - iconSize / 2, iconY)
+                            ctx.lineTo(ex + iconSize / 2, iconY + iconSize / 2)
+                            ctx.lineTo(ex - iconSize / 2, iconY + iconSize)
+                            ctx.closePath()
+                            ctx.fill()
+                        } else if (evt.eventType === 0 && evt.eventAction === 1) {
+                            // Timer stop — square
+                            ctx.fillStyle = "#ff0000"
+                            ctx.fillRect(ex - iconSize / 2, iconY, iconSize, iconSize)
+                        } else {
+                            // Other events — yellow triangle
+                            ctx.fillStyle = "#ffcc00"
+                            ctx.beginPath()
+                            ctx.moveTo(ex, iconY)
+                            ctx.lineTo(ex - 6, iconY + 14)
+                            ctx.lineTo(ex + 6, iconY + 14)
+                            ctx.closePath()
+                            ctx.fill()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Component.onCompleted: {
+        metricDefs = bridge.metric_registry()
         bridge.flush_activities()
         loadSummaries()
         if (bridge.is_loading_activities()) {
@@ -230,6 +339,8 @@ Page {
         } else if (activitySummaries.length === 0) {
             bridge.load_activities()
             pollTimer.start()
+        } else if (selectedActivity < 0) {
+            centerOnActivity(0)
         }
     }
 
@@ -243,6 +354,9 @@ Page {
             }
             if (!bridge.is_loading_activities()) {
                 pollTimer.stop()
+                if (activitySummaries.length > 0 && selectedActivity < 0) {
+                    centerOnActivity(0)
+                }
             }
         }
     }
@@ -250,6 +364,7 @@ Page {
     Connections {
         target: bridge
         onData_changed: loadSummaries()
+        onError_occurred: console.log("RetroFIT: " + message)
     }
 
     PageHeader {
@@ -296,6 +411,37 @@ Page {
                     onZoomLevelChanged: trackCanvasPortrait.requestPaint()
                 }
             }
+
+            // Events toggle overlay on map
+            Rectangle {
+                id: eventTogglePortrait
+                anchors.top: parent.top
+                anchors.topMargin: Theme.paddingSmall
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.paddingSmall
+                width: Theme.itemSizeSmall
+                height: Theme.itemSizeSmall
+                radius: Theme.paddingSmall
+                color: showEvents ? Theme.highlightColor : Theme.overlayBackgroundColor
+                opacity: showEvents ? 1.0 : 0.7
+                z: 3
+
+                Label {
+                    anchors.centerIn: parent
+                    text: "EVT"
+                    font.pixelSize: Theme.fontSizeTiny
+                    font.bold: true
+                    color: showEvents ? "#ffffff" : Theme.primaryColor
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: {
+                        showEvents = !showEvents
+                        plotCanvas.requestPaint()
+                    }
+                }
+            }
         }
 
         Item {
@@ -312,42 +458,50 @@ Page {
                 onPaint: paintPlot(getContext("2d"))
             }
 
+            MetricSelector {
+                id: metricRow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                z: 10
+                metricDefs: filteredMetricDefs
+                selectedMetric: plotMetric
+                hasSelection: selectedActivity >= 0
+                onSelectedMetricChanged: {
+                    plotMetric = selectedMetric
+                    plotCanvas.requestPaint()
+                }
+            }
+
             MouseArea {
                 anchors.fill: plotCanvas
                 preventStealing: true
-                onPressed: updateScrub(mouse.x, plotCanvas.width)
-                onPositionChanged: updateScrub(mouse.x, plotCanvas.width)
+                onPressed: {
+                    updateScrub(mouse.x, plotCanvas.width)
+                    longPressTimer.start()
+                }
+                onPositionChanged: {
+                    updateScrub(mouse.x, plotCanvas.width)
+                    longPressTimer.stop()
+                }
+                onReleased: longPressTimer.stop()
+                onCanceled: longPressTimer.stop()
             }
 
-            Row {
-                id: metricRow
-                anchors.left: parent.left
-                anchors.leftMargin: Theme.horizontalPageMargin
-                anchors.right: parent.right
-                anchors.top: parent.top
-                spacing: Theme.paddingSmall
-
-                Repeater {
-                    model: ["speed", "hr", "elevation", "temperature"]
-                    delegate: Rectangle {
-                        width: metricLabel.width + Theme.paddingMedium
-                        height: metricLabel.height + Theme.paddingSmall
-                        radius: Theme.paddingSmall / 2
-                        color: plotMetric === modelData ? mc(modelData).color : "transparent"
-                        opacity: plotMetric === modelData ? 1.0 : 0.5
-                        Label {
-                            id: metricLabel
-                            anchors.centerIn: parent
-                            text: mc(modelData).label
-                            color: plotMetric === modelData ? "#ffffff" : mc(modelData).color
-                            font.pixelSize: Theme.fontSizeExtraSmall
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: {
-                                plotMetric = modelData
-                                plotCanvas.requestPaint()
-                            }
+            Timer {
+                id: longPressTimer
+                interval: 500
+                onTriggered: {
+                    if (selectedActivity >= 0 && loadedTracks[selectedActivity]) {
+                        var pts = loadedTracks[selectedActivity]
+                        if (pts.length > 0 && scrubPosition >= 0) {
+                            var idx = Math.min(Math.floor(scrubPosition * (pts.length - 1)), pts.length - 1)
+                            var pt = pts[idx]
+                            map.centerLat = pt.lat
+                            map.centerLon = pt.lon
+                            map.zoomLevel = Math.min(18, map.zoomLevel + 3)
+                            map.updateTiles()
+                            repaintAll()
                         }
                     }
                 }
@@ -362,10 +516,24 @@ Page {
                 anchors.fill: parent
                 clip: true
                 model: activitySummaries
-                delegate: BackgroundItem {
+                delegate: ListItem {
                     width: parent.width
                     highlighted: index === selectedActivity
                     onClicked: centerOnActivity(index)
+                    menu: ContextMenu {
+                        MenuItem {
+                            text: "Export GPX"
+                            onClicked: openExport(index, "gpx", String(modelData.filename).replace(".FIT", ".gpx"))
+                        }
+                        MenuItem {
+                            text: "Export CSV"
+                            onClicked: openExport(index, "csv", String(modelData.filename).replace(".FIT", ".csv"))
+                        }
+                        MenuItem {
+                            text: "Export as Course"
+                            onClicked: openExport(index, "course", String(modelData.filename).replace(".FIT", "_course.FIT"))
+                        }
+                    }
                     Row {
                         anchors.left: parent.left
                         anchors.leftMargin: Theme.horizontalPageMargin
@@ -378,7 +546,7 @@ Page {
                         }
                         Label {
                             text: formatDate(modelData.start_time) + "  " + formatDistance(modelData.distance_m)
-                            color: highlighted ? Theme.highlightColor : Theme.primaryColor
+                            color: parent.parent.highlighted ? Theme.highlightColor : Theme.primaryColor
                             font.pixelSize: Theme.fontSizeMedium
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -405,11 +573,20 @@ Page {
                 height: parent.height
                 clip: true
                 model: activitySummaries
-                delegate: BackgroundItem {
+                delegate: ListItem {
                     width: parent.width
                     height: Theme.itemSizeSmall
                     highlighted: index === selectedActivity
                     onClicked: centerOnActivity(index)
+                    menu: ContextMenu {
+                        MenuItem {
+                            text: "Export GPX"
+                            onClicked: {
+                                var path = "/home/defaultuser/Documents/" + modelData.filename.replace(".FIT", ".gpx")
+                                bridge.export_activity_gpx(index, path)
+                            }
+                        }
+                    }
                     Row {
                         anchors.left: parent.left
                         anchors.leftMargin: Theme.horizontalPageMargin
@@ -424,7 +601,7 @@ Page {
                         }
                         Label {
                             text: formatDate(modelData.start_time) + " " + formatDistance(modelData.distance_m)
-                            color: highlighted ? Theme.highlightColor : Theme.primaryColor
+                            color: parent.parent.highlighted ? Theme.highlightColor : Theme.primaryColor
                             font.pixelSize: Theme.fontSizeSmall
                             truncationMode: TruncationMode.Fade
                             anchors.verticalCenter: parent.verticalCenter
@@ -464,6 +641,36 @@ Page {
                         onZoomLevelChanged: trackCanvasLandscape.requestPaint()
                     }
                 }
+
+                // Events toggle overlay on landscape map
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.topMargin: Theme.paddingSmall
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.paddingSmall
+                    width: Theme.itemSizeSmall
+                    height: Theme.itemSizeSmall
+                    radius: Theme.paddingSmall
+                    color: showEvents ? Theme.highlightColor : Theme.overlayBackgroundColor
+                    opacity: showEvents ? 1.0 : 0.7
+                    z: 3
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: "EVT"
+                        font.pixelSize: Theme.fontSizeTiny
+                        font.bold: true
+                        color: showEvents ? "#ffffff" : Theme.primaryColor
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            showEvents = !showEvents
+                            plotCanvasLandscape.requestPaint()
+                        }
+                    }
+                }
             }
 
             Item {
@@ -480,42 +687,50 @@ Page {
                     onPaint: paintPlot(getContext("2d"))
                 }
 
+                MetricSelector {
+                    id: metricRowLandscape
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    z: 10
+                    metricDefs: filteredMetricDefs
+                    selectedMetric: plotMetric
+                    hasSelection: selectedActivity >= 0
+                    onSelectedMetricChanged: {
+                        plotMetric = selectedMetric
+                        plotCanvasLandscape.requestPaint()
+                    }
+                }
+
                 MouseArea {
                     anchors.fill: plotCanvasLandscape
                     preventStealing: true
-                    onPressed: updateScrub(mouse.x, plotCanvasLandscape.width)
-                    onPositionChanged: updateScrub(mouse.x, plotCanvasLandscape.width)
+                    onPressed: {
+                        updateScrub(mouse.x, plotCanvasLandscape.width)
+                        longPressTimerLandscape.start()
+                    }
+                    onPositionChanged: {
+                        updateScrub(mouse.x, plotCanvasLandscape.width)
+                        longPressTimerLandscape.stop()
+                    }
+                    onReleased: longPressTimerLandscape.stop()
+                    onCanceled: longPressTimerLandscape.stop()
                 }
 
-                Row {
-                    id: metricRowLandscape
-                    anchors.left: parent.left
-                    anchors.leftMargin: Theme.horizontalPageMargin
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    spacing: Theme.paddingSmall
-
-                    Repeater {
-                        model: ["speed", "hr", "elevation", "temperature"]
-                        delegate: Rectangle {
-                            width: metricLabelL.width + Theme.paddingMedium
-                            height: metricLabelL.height + Theme.paddingSmall
-                            radius: Theme.paddingSmall / 2
-                            color: plotMetric === modelData ? mc(modelData).color : "transparent"
-                            opacity: plotMetric === modelData ? 1.0 : 0.5
-                            Label {
-                                id: metricLabelL
-                                anchors.centerIn: parent
-                                text: mc(modelData).label
-                                color: plotMetric === modelData ? "#ffffff" : mc(modelData).color
-                                font.pixelSize: Theme.fontSizeExtraSmall
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: {
-                                    plotMetric = modelData
-                                    plotCanvasLandscape.requestPaint()
-                                }
+                Timer {
+                    id: longPressTimerLandscape
+                    interval: 500
+                    onTriggered: {
+                        if (selectedActivity >= 0 && loadedTracks[selectedActivity]) {
+                            var pts = loadedTracks[selectedActivity]
+                            if (pts.length > 0 && scrubPosition >= 0) {
+                                var idx = Math.min(Math.floor(scrubPosition * (pts.length - 1)), pts.length - 1)
+                                var pt = pts[idx]
+                                mapLandscape.centerLat = pt.lat
+                                mapLandscape.centerLon = pt.lon
+                                mapLandscape.zoomLevel = Math.min(18, mapLandscape.zoomLevel + 3)
+                                mapLandscape.updateTiles()
+                                repaintAll()
                             }
                         }
                     }
