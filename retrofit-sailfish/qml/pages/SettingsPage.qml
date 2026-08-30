@@ -19,14 +19,53 @@ Page {
             }
 
             SectionHeader {
-                text: "Device Connection"
+                text: "Sync from Device"
             }
 
             TextSwitch {
-                text: "Auto-sync from device"
-                description: "Automatically load locations when device is connected"
-                checked: bridge.auto_sync_from_watch
-                onCheckedChanged: bridge.auto_sync_from_watch = checked
+                text: "Activities"
+                description: "Sync activity files from watch to phone"
+                checked: bridge.sync_activities_from
+                onCheckedChanged: bridge.sync_activities_from = checked
+            }
+
+            TextSwitch {
+                text: "Locations"
+                description: "Sync saved locations from watch to phone"
+                checked: bridge.sync_locations_from
+                onCheckedChanged: bridge.sync_locations_from = checked
+            }
+
+            TextSwitch {
+                text: "Courses"
+                description: "Sync course files from watch to phone"
+                checked: bridge.sync_courses_from
+                onCheckedChanged: bridge.sync_courses_from = checked
+            }
+
+            SectionHeader {
+                text: "Sync to Device"
+            }
+
+            TextSwitch {
+                text: "Activities"
+                description: "Sync activity files from phone to watch"
+                checked: bridge.sync_activities_to
+                onCheckedChanged: bridge.sync_activities_to = checked
+            }
+
+            TextSwitch {
+                text: "Locations"
+                description: "Sync saved locations from phone to watch"
+                checked: bridge.sync_locations_to
+                onCheckedChanged: bridge.sync_locations_to = checked
+            }
+
+            TextSwitch {
+                text: "Courses"
+                description: "Sync course files from phone to watch"
+                checked: bridge.sync_courses_to
+                onCheckedChanged: bridge.sync_courses_to = checked
             }
 
             SectionHeader {

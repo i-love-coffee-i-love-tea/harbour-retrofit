@@ -18,7 +18,13 @@ pub struct RetrofitBridge {
     locations_dirty: qt_property!(bool; READ locations_dirty NOTIFY data_changed),
     courses_count: qt_property!(i32; READ courses_count NOTIFY data_changed),
     activity_count: qt_property!(i32; READ activity_count NOTIFY data_changed),
-    auto_sync_from_watch: qt_property!(bool; READ auto_sync_from_watch WRITE set_auto_sync_from_watch NOTIFY auto_sync_from_watch_changed),
+    sync_activities_from: qt_property!(bool; READ sync_activities_from WRITE set_sync_activities_from NOTIFY settings_changed),
+    sync_activities_to: qt_property!(bool; READ sync_activities_to WRITE set_sync_activities_to NOTIFY settings_changed),
+    sync_locations_from: qt_property!(bool; READ sync_locations_from WRITE set_sync_locations_from NOTIFY settings_changed),
+    sync_locations_to: qt_property!(bool; READ sync_locations_to WRITE set_sync_locations_to NOTIFY settings_changed),
+    sync_courses_from: qt_property!(bool; READ sync_courses_from WRITE set_sync_courses_from NOTIFY settings_changed),
+    sync_courses_to: qt_property!(bool; READ sync_courses_to WRITE set_sync_courses_to NOTIFY settings_changed),
+    sync_status: qt_property!(String; READ sync_status NOTIFY data_changed),
     prune_gpx_export: qt_property!(bool; READ prune_gpx_export WRITE set_prune_gpx_export NOTIFY settings_changed),
     prune_gpx_epsilon: qt_property!(f64; READ prune_gpx_epsilon WRITE set_prune_gpx_epsilon NOTIFY settings_changed),
     device_firmware: qt_property!(String; READ device_firmware NOTIFY data_changed),
@@ -38,7 +44,6 @@ pub struct RetrofitBridge {
     watch_changed: qt_signal!(),
     data_changed: qt_signal!(),
     error_occurred: qt_signal!(message: String),
-    auto_sync_from_watch_changed: qt_signal!(),
     settings_changed: qt_signal!(),
 
     // Methods exposed to QML
@@ -80,7 +85,7 @@ pub struct RetrofitBridge {
     activity_points_cache: Vec<Vec<ActivityPoint>>,
     activity_events_cache: Vec<Vec<retrofit_core::convert::ActivityEvent>>,
     mount_path: Option<PathBuf>,
-    auto_sync_from_watch_enabled: bool,
+    data_dir: PathBuf,
     tile_cache_dir: PathBuf,
     pending_tiles: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     pending_activities: Arc<Mutex<Vec<(retrofit_core::convert::ActivitySummary, Vec<ActivityPoint>, Vec<retrofit_core::convert::ActivityEvent>)>>>,
@@ -98,13 +103,18 @@ impl Default for RetrofitBridge {
             locations_count: Default::default(),
             courses_count: Default::default(),
             activity_count: Default::default(),
-            auto_sync_from_watch: Default::default(),
+            sync_activities_from: true,
+            sync_activities_to: false,
+            sync_locations_from: true,
+            sync_locations_to: true,
+            sync_courses_from: true,
+            sync_courses_to: true,
+            sync_status: Default::default(),
             prune_gpx_export: Default::default(),
             prune_gpx_epsilon: Default::default(),
             watch_changed: Default::default(),
             data_changed: Default::default(),
             error_occurred: Default::default(),
-            auto_sync_from_watch_changed: Default::default(),
             settings_changed: Default::default(),
             check_watch: Default::default(),
             load_locations: Default::default(),
@@ -131,7 +141,10 @@ impl Default for RetrofitBridge {
             activity_points_cache: Default::default(),
             activity_events_cache: Default::default(),
             mount_path: Default::default(),
-            auto_sync_from_watch_enabled: true,
+            data_dir: {
+                let dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+                PathBuf::from(dir).join(".local").join("share").join("harbour-retrofit")
+            },
             locations_dirty: false,
             tile_cache_dir: {
                 let dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
@@ -211,8 +224,28 @@ impl RetrofitBridge {
         self.courses.len() as i32
     }
 
-    fn auto_sync_from_watch(&self) -> bool {
-        self.auto_sync_from_watch_enabled
+    fn sync_activities_from(&self) -> bool { self.sync_activities_from }
+    fn set_sync_activities_from(&mut self, v: bool) { self.sync_activities_from = v; self.settings_changed(); }
+    fn sync_activities_to(&self) -> bool { self.sync_activities_to }
+    fn set_sync_activities_to(&mut self, v: bool) { self.sync_activities_to = v; self.settings_changed(); }
+    fn sync_locations_from(&self) -> bool { self.sync_locations_from }
+    fn set_sync_locations_from(&mut self, v: bool) { self.sync_locations_from = v; self.settings_changed(); }
+    fn sync_locations_to(&self) -> bool { self.sync_locations_to }
+    fn set_sync_locations_to(&mut self, v: bool) { self.sync_locations_to = v; self.settings_changed(); }
+    fn sync_courses_from(&self) -> bool { self.sync_courses_from }
+    fn set_sync_courses_from(&mut self, v: bool) { self.sync_courses_from = v; self.settings_changed(); }
+    fn sync_courses_to(&self) -> bool { self.sync_courses_to }
+    fn set_sync_courses_to(&mut self, v: bool) { self.sync_courses_to = v; self.settings_changed(); }
+
+    fn sync_status(&self) -> String {
+        let act = std::fs::read_dir(self.data_dir.join("activities"))
+            .map(|d| d.flatten().filter(|e| e.path().extension().map_or(false, |e| e.eq_ignore_ascii_case("fit"))).count())
+            .unwrap_or(0);
+        let loc = if self.data_dir.join("locations").join("LCTNS.FIT").exists() { 1 } else { 0 };
+        let cou = std::fs::read_dir(self.data_dir.join("courses"))
+            .map(|d| d.flatten().filter(|e| e.path().extension().map_or(false, |e| e.eq_ignore_ascii_case("fit"))).count())
+            .unwrap_or(0);
+        format!("Activities: {} · Locations: {} · Courses: {}", act, loc, cou)
     }
 
     fn device_firmware(&self) -> String {
@@ -261,13 +294,6 @@ impl RetrofitBridge {
 
     fn user_sleep_time(&self) -> String {
         self.user_sleep_time.clone()
-    }
-
-    fn set_auto_sync_from_watch(&mut self, enabled: bool) {
-        if self.auto_sync_from_watch_enabled != enabled {
-            self.auto_sync_from_watch_enabled = enabled;
-            self.auto_sync_from_watch_changed();
-        }
     }
 
     /// Check for connected Garmin watch via USB.
@@ -451,66 +477,185 @@ impl RetrofitBridge {
         }
     }
 
-    /// Sync locations from watch (read from GARMIN/LOCATION/LCTNS.FIT).
+    /// Ensure local data directories exist.
+    fn ensure_data_dirs(&self) {
+        let _ = std::fs::create_dir_all(self.data_dir.join("activities"));
+        let _ = std::fs::create_dir_all(self.data_dir.join("locations"));
+        let _ = std::fs::create_dir_all(self.data_dir.join("courses"));
+    }
+
+    /// Sync data from watch to local storage (based on sync settings).
     fn sync_from_watch(&mut self) -> bool {
-        if let Some(ref mount) = self.mount_path {
-            let lctns_path = mount.join("GARMIN").join("LOCATION").join("LCTNS.FIT");
-            if lctns_path.exists() {
-                let result = self.load_locations(lctns_path.to_string_lossy().to_string());
-                if result {
-                    self.locations_dirty = false;
+        let mount = match self.mount_path.clone() {
+            Some(m) => m,
+            None => { self.error_occurred("Watch not connected".to_string()); return false; }
+        };
+        self.ensure_data_dirs();
+        let mut synced_any = false;
+
+        // Activities: copy .fit files from watch to local
+        if self.sync_activities_from {
+            let src = mount.join("GARMIN").join("ACTIVITY");
+            let dst = self.data_dir.join("activities");
+            if src.exists() {
+                if let Ok(entries) = std::fs::read_dir(&src) {
+                    let mut copied = 0;
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
+                            let fname = path.file_name().unwrap();
+                            let target = dst.join(fname);
+                            if !target.exists() {
+                                if std::fs::copy(&path, &target).is_ok() { copied += 1; }
+                            }
+                        }
+                    }
+                    if copied > 0 { synced_any = true; }
                 }
-                result
-            } else {
-                self.error_occurred("LCTNS.FIT not found on watch".to_string());
-                false
             }
-        } else {
-            self.error_occurred("Watch not connected".to_string());
-            false
         }
+
+        // Locations: copy LCTNS.FIT
+        if self.sync_locations_from {
+            let src = mount.join("GARMIN").join("LOCATION").join("LCTNS.FIT");
+            if src.exists() {
+                let dst = self.data_dir.join("locations").join("LCTNS.FIT");
+                if std::fs::copy(&src, &dst).is_ok() {
+                    self.load_locations_from_local();
+                    synced_any = true;
+                }
+            }
+        }
+
+        // Courses: copy .fit files
+        if self.sync_courses_from {
+            let src = mount.join("GARMIN").join("COURSES");
+            let dst = self.data_dir.join("courses");
+            if src.exists() {
+                if let Ok(entries) = std::fs::read_dir(&src) {
+                    let mut copied = 0;
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
+                            let fname = path.file_name().unwrap();
+                            let target = dst.join(fname);
+                            if !target.exists() {
+                                if std::fs::copy(&path, &target).is_ok() { copied += 1; }
+                            }
+                        }
+                    }
+                    if copied > 0 { synced_any = true; }
+                }
+            }
+        }
+
+        self.data_changed();
+        synced_any
     }
 
-    /// Sync locations to watch (write to GARMIN/NEWFILES/LCTNS.FIT).
+    /// Sync data from local storage to watch (based on sync settings).
     fn sync_to_watch(&mut self) -> bool {
-        if let Some(ref mount) = self.mount_path {
-            let newfiles_dir = mount.join("GARMIN").join("NEWFILES");
-            if !newfiles_dir.exists() {
-                if let Err(e) = std::fs::create_dir_all(&newfiles_dir) {
-                    self.error_occurred(format!("Failed to create NEWFILES directory: {}", e));
-                    return false;
+        let mount = match self.mount_path.clone() {
+            Some(m) => m,
+            None => { self.error_occurred("Watch not connected".to_string()); return false; }
+        };
+        self.ensure_data_dirs();
+        let mut synced_any = false;
+
+        // Activities: copy local .fit files to watch
+        if self.sync_activities_to {
+            let src = self.data_dir.join("activities");
+            let dst = mount.join("GARMIN").join("NEWFILES");
+            if !dst.exists() { let _ = std::fs::create_dir_all(&dst); }
+            if src.exists() {
+                if let Ok(entries) = std::fs::read_dir(&src) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
+                            let fname = path.file_name().unwrap();
+                            let target = dst.join(fname);
+                            if !target.exists() {
+                                if std::fs::copy(&path, &target).is_ok() { synced_any = true; }
+                            }
+                        }
+                    }
                 }
             }
-            let lctns_path = newfiles_dir.join("LCTNS.FIT");
-            let result = self.save_locations(lctns_path.to_string_lossy().to_string());
-            if result {
-                self.locations_dirty = false;
-                self.data_changed();
+        }
+
+        // Locations: copy LCTNS.FIT to watch
+        if self.sync_locations_to {
+            let src = self.data_dir.join("locations").join("LCTNS.FIT");
+            if src.exists() {
+                let dst = mount.join("GARMIN").join("NEWFILES");
+                if !dst.exists() { let _ = std::fs::create_dir_all(&dst); }
+                if std::fs::copy(&src, dst.join("LCTNS.FIT")).is_ok() {
+                    synced_any = true;
+                }
             }
-            result
+        }
+
+        // Courses: copy local .fit files to watch
+        if self.sync_courses_to {
+            let src = self.data_dir.join("courses");
+            let dst = mount.join("GARMIN").join("NEWFILES");
+            if !dst.exists() { let _ = std::fs::create_dir_all(&dst); }
+            if src.exists() {
+                if let Ok(entries) = std::fs::read_dir(&src) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
+                            let fname = path.file_name().unwrap();
+                            let target = dst.join(fname);
+                            if !target.exists() {
+                                if std::fs::copy(&path, &target).is_ok() { synced_any = true; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        synced_any
+    }
+
+    /// Load locations from local data directory.
+    fn load_locations_from_local(&mut self) -> bool {
+        let path = self.data_dir.join("locations").join("LCTNS.FIT");
+        if path.exists() {
+            self.load_locations(path.to_string_lossy().to_string())
         } else {
-            self.error_occurred("Watch not connected".to_string());
             false
         }
     }
 
-    /// Load activity files from watch (GARMIN/Activity/*.fit).
+    /// Load activity files from local data directory.
     fn load_activities(&mut self) -> bool {
-        if let Some(ref mount) = self.mount_path {
-            let activity_dir = mount.join("GARMIN").join("ACTIVITY");
-            if !activity_dir.exists() {
-                self.error_occurred("Activity directory not found on watch".to_string());
-                return false;
+        self.ensure_data_dirs();
+        let activity_dir = self.data_dir.join("activities");
+        if !activity_dir.exists() || std::fs::read_dir(&activity_dir).map_or(true, |mut d| d.next().is_none()) {
+            // Fall back to watch if local is empty and watch is connected
+            if let Some(ref mount) = self.mount_path {
+                let watch_dir = mount.join("GARMIN").join("ACTIVITY");
+                if watch_dir.exists() {
+                    return self.load_activities_from_dir(&watch_dir);
+                }
             }
+            return false;
+        }
+        self.load_activities_from_dir(&activity_dir)
+    }
 
-            self.activities.clear();
-            self.activity_points_cache.clear();
-            self.loading_activities = true;
+    fn load_activities_from_dir(&mut self, activity_dir: &std::path::Path) -> bool {
+        self.activities.clear();
+        self.activity_points_cache.clear();
+        self.loading_activities = true;
 
-            let pending = self.pending_activities.clone();
+        let pending = self.pending_activities.clone();
+        let dir = activity_dir.to_path_buf();
 
-            std::thread::spawn(move || {
-                match std::fs::read_dir(&activity_dir) {
+        std::thread::spawn(move || {
+            match std::fs::read_dir(&dir) {
                     Ok(entries) => {
                         let mut fit_files: Vec<_> = entries.flatten()
                             .filter(|e| e.path().extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")))
@@ -556,11 +701,7 @@ impl RetrofitBridge {
                     }, Vec::new(), Vec::new()));
                 }
             });
-            true
-        } else {
-            self.error_occurred("Watch not connected".to_string());
-            false
-        }
+        true
     }
 
     fn flush_activities(&mut self) -> bool {
@@ -921,34 +1062,36 @@ impl RetrofitBridge {
         true
     }
 
-    /// Load courses from watch (GARMIN/COURSES/*.FIT).
+    /// Load courses from local data directory (falls back to watch if local is empty).
     fn load_courses(&mut self) -> bool {
-        if let Some(ref mount) = self.mount_path {
-            let courses_dir = mount.join("GARMIN").join("COURSES");
-            if !courses_dir.exists() {
-                return false;
-            }
-            match std::fs::read_dir(&courses_dir) {
-                Ok(entries) => {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
-                            if let Ok(data) = std::fs::read(&path) {
-                                if let Ok((name, points)) = retrofit_core::course::parse_course(&data) {
-                                    if !points.is_empty() {
-                                        self.courses.push((name, points));
-                                    }
+        self.ensure_data_dirs();
+        let courses_dir = self.data_dir.join("courses");
+        let dir = if courses_dir.exists() && std::fs::read_dir(&courses_dir).map_or(false, |mut d| d.next().is_some()) {
+            courses_dir
+        } else if let Some(ref mount) = self.mount_path {
+            mount.join("GARMIN").join("COURSES")
+        } else {
+            return false;
+        };
+        if !dir.exists() { return false; }
+        match std::fs::read_dir(&dir) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")) {
+                        if let Ok(data) = std::fs::read(&path) {
+                            if let Ok((name, points)) = retrofit_core::course::parse_course(&data) {
+                                if !points.is_empty() {
+                                    self.courses.push((name, points));
                                 }
                             }
                         }
                     }
-                    self.data_changed();
-                    true
                 }
-                Err(_) => false,
+                self.data_changed();
+                true
             }
-        } else {
-            false
+            Err(_) => false,
         }
     }
 
