@@ -140,6 +140,52 @@ mod tests {
     }
 
     #[test]
+    fn test_dump_device_fit() {
+        let path = "/tmp/device.fit";
+        let data = match std::fs::read(path) {
+            Ok(d) => d,
+            Err(_) => {
+                eprintln!("Skipping test: {} not found", path);
+                return;
+            }
+        };
+
+        let mut cb = CollectCallback::new();
+        let _header = parse_fit(&data, &mut cb).expect("Failed to parse DEVICE.FIT");
+
+        println!("=== DEVICE.FIT: {} messages ===", cb.messages.len());
+        for (i, (msg_num, msg)) in cb.messages.iter().enumerate() {
+            println!("Message {}: global_msg_num={} fields:", i, msg_num);
+            for (field_num, value) in &msg.fields {
+                println!("  field {} = {:?}", field_num, value);
+            }
+        }
+    }
+
+    #[test]
+    fn test_dump_settings_fit() {
+        let path = "/tmp/settings.fit";
+        let data = match std::fs::read(path) {
+            Ok(d) => d,
+            Err(_) => {
+                eprintln!("Skipping test: {} not found", path);
+                return;
+            }
+        };
+
+        let mut cb = CollectCallback::new();
+        let header = parse_fit(&data, &mut cb).expect("Failed to parse SETTINGS.FIT");
+
+        println!("=== SETTINGS.FIT: {} messages ===", cb.messages.len());
+        for (i, (msg_num, msg)) in cb.messages.iter().enumerate() {
+            println!("Message {}: global_msg_num={} fields:", i, msg_num);
+            for (field_num, value) in &msg.fields {
+                println!("  field {} = {:?}", field_num, value);
+            }
+        }
+    }
+
+    #[test]
     fn test_invalid_crc() {
         let mut data = vec![0u8; 22];
         data[0] = 14;

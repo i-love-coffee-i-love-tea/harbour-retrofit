@@ -76,7 +76,7 @@ fn main() {
 
 fn cmd_activity_to_gpx(input: &PathBuf, output: &PathBuf) -> Result<(), String> {
     let data = std::fs::read(input).map_err(|e| format!("Failed to read {}: {}", input.display(), e))?;
-    let (points, laps) = parse_activity(&data)?;
+    let (points, laps, _events) = parse_activity(&data)?;
     let track_name = input.file_stem().unwrap().to_str().unwrap_or("activity");
     let gpx = activity_to_gpx(track_name, &points, &laps);
     let xml = write_gpx(&gpx)?;

@@ -14,6 +14,10 @@ Page {
                 onClicked: pageStack.push(Qt.resolvedUrl("AboutPage.qml"))
             }
             MenuItem {
+                text: "Device"
+                onClicked: pageStack.push(Qt.resolvedUrl("DevicePage.qml"))
+            }
+            MenuItem {
                 text: "Settings"
                 onClicked: pageStack.push(Qt.resolvedUrl("SettingsPage.qml"))
             }
@@ -36,21 +40,21 @@ Page {
                 onClicked: pageStack.push(Qt.resolvedUrl("ActivitiesMapPage.qml"))
             }
             MenuItem {
-                text: "Sync from Watch"
+                text: "Sync from Device"
                 enabled: bridge.watch_connected
                 onClicked: {
                     if (bridge.sync_from_watch()) {
-                        notification.text = "Locations loaded from watch"
+                        notification.text = "Locations loaded from device"
                         notification.show()
                     }
                 }
             }
             MenuItem {
-                text: "Sync to Watch"
+                text: "Sync to Device"
                 enabled: bridge.watch_connected && bridge.locations_count > 0
                 onClicked: {
                     if (bridge.sync_to_watch()) {
-                        notification.text = "Locations saved to watch"
+                        notification.text = "Locations saved to device"
                         notification.show()
                     }
                 }
@@ -63,38 +67,34 @@ Page {
 
             PageHeader {
                 title: "RetroFIT"
-                description: bridge.watch_connected ? "Watch connected" : "No watch"
+                description: bridge.watch_connected ? "Device connected" : "No device"
             }
 
-            // Watch status
-            Rectangle {
-                width: parent.width
-                height: watchStatusColumn.height + Theme.paddingLarge * 2
-                color: bridge.watch_connected ? "#204020" : "#402020"
+            Row {
+                x: Theme.horizontalPageMargin
+                spacing: Theme.paddingMedium
 
-                Column {
-                    id: watchStatusColumn
-                    anchors.left: parent.left
-                    anchors.right: parent.right
+                Image {
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: Theme.paddingSmall
-
-                    Label {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: bridge.watch_connected
-                            ? "Watch: " + bridge.watch_mount_path
-                            : "No watch connected"
-                        color: Theme.primaryColor
-                        font.pixelSize: Theme.fontSizeMedium
-                    }
-
-                    Button {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "Open Storage Settings"
-                        visible: !bridge.watch_connected
-                        onClicked: bridge.open_storage_settings()
-                    }
+                    source: bridge.watch_connected ? "image://theme/icon-m-watch" : "image://theme/icon-m-usb"
+                    opacity: 0.8
                 }
+
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: bridge.watch_connected
+                        ? bridge.watch_mount_path
+                        : "No device connected"
+                    color: Theme.secondaryColor
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Open Storage Settings"
+                visible: !bridge.watch_connected
+                onClicked: bridge.open_storage_settings()
             }
 
             // Quick actions
@@ -108,12 +108,13 @@ Page {
 
                 Repeater {
                     model: [
-                        { "label": "Locations" + (bridge.locations_count > 0 ? " (" + bridge.locations_count + ")" : ""), "page": "LocationMapPage.qml", "enabled": bridge.locations_count > 0 },
-                        { "label": "Add Location",  "page": "NewLocationPage.qml",  "enabled": true },
-                        { "label": "New Course",     "page": "NewCoursePage.qml",    "enabled": true },
-                        { "label": "Activities" + (bridge.activity_count > 0 ? " (" + bridge.activity_count + ")" : ""), "page": "ActivitiesMapPage.qml", "enabled": bridge.watch_connected },
-                        { "label": "Settings",       "page": "SettingsPage.qml",     "enabled": true },
-                        { "label": "About",          "page": "AboutPage.qml",        "enabled": true }
+                        { "label": "Locations" + (bridge.locations_count > 0 ? " (" + bridge.locations_count + ")" : ""), "icon": "icon-m-location", "page": "LocationMapPage.qml", "enabled": bridge.locations_count > 0 },
+                        { "label": "Add Location",  "icon": "icon-m-add",     "page": "NewLocationPage.qml",  "enabled": true },
+                        { "label": "New Course",     "icon": "icon-m-add",     "page": "NewCoursePage.qml",    "enabled": true },
+                        { "label": "Activities" + (bridge.activity_count > 0 ? " (" + bridge.activity_count + ")" : ""), "icon": "icon-m-clock", "page": "ActivitiesMapPage.qml", "enabled": bridge.watch_connected },
+                        { "label": "Device",         "icon": "icon-m-watch",   "page": "DevicePage.qml",       "enabled": true },
+                        { "label": "Settings",       "icon": "icon-m-setting", "page": "SettingsPage.qml",     "enabled": true },
+                        { "label": "About",          "icon": "icon-m-about",   "page": "AboutPage.qml",        "enabled": true }
                     ]
 
                     delegate: Rectangle {
@@ -123,11 +124,24 @@ Page {
                         color: modelData.enabled ? Theme.highlightBackgroundColor : Theme.overlayBackgroundColor
                         opacity: modelData.enabled ? 0.8 : 0.3
 
-                        Label {
-                            anchors.centerIn: parent
-                            text: modelData.label
-                            color: Theme.primaryColor
-                            font.pixelSize: Theme.fontSizeMedium
+                        Row {
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.horizontalPageMargin
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: Theme.paddingMedium
+
+                            Image {
+                                anchors.verticalCenter: parent.verticalCenter
+                                source: "image://theme/" + modelData.icon
+                                opacity: modelData.enabled ? 1.0 : 0.3
+                            }
+
+                            Label {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.label
+                                color: Theme.primaryColor
+                                font.pixelSize: Theme.fontSizeMedium
+                            }
                         }
 
                         MouseArea {

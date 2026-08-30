@@ -2,9 +2,11 @@
 ///
 /// Ported from Java ActivityToGPXTrack.java and ActivityTrackRecordReader.java.
 
+use std::collections::HashMap;
+
 use crate::fit::message::DataMessage;
 use crate::fit::parser::{parse_fit, FitParserCallback};
-use crate::fit::profile::{lap_fields, mesg_num, record_fields};
+use crate::fit::profile::{event_fields, event_type, lap_fields, mesg_num, record_fields};
 use crate::fit_util;
 use crate::gpx::{GpxFile, GpxMetadata, Track, TrackPoint, TrackSegment, Waypoint};
 
@@ -20,6 +22,8 @@ pub struct ActivityPoint {
     pub speed: Option<f64>,
     pub distance_m: Option<f64>,
     pub temperature: Option<i8>,
+    /// Extended metrics from FIT record fields (e.g. "power" -> 250.0).
+    pub extras: HashMap<String, f64>,
 }
 
 /// A lap marker from an activity FIT file.
@@ -31,6 +35,15 @@ pub struct LapMarker {
     pub end_lon_deg: f64,
     pub start_time_unix: u64,
     pub total_elapsed_time_s: f64,
+}
+
+/// An event from an activity FIT file (timer, alerts, markers, gear changes).
+#[derive(Debug, Clone)]
+pub struct ActivityEvent {
+    pub timestamp_unix: u64,
+    pub event_type: u8,
+    pub event_action: u8,
+    pub data: Option<u32>,
 }
 
 /// Summary statistics for an activity.
@@ -124,10 +137,11 @@ pub fn summarize_activity(
 }
 
 /// Parse an activity FIT file and extract track points and lap markers.
-pub fn parse_activity(data: &[u8]) -> Result<(Vec<ActivityPoint>, Vec<LapMarker>), String> {
+pub fn parse_activity(data: &[u8]) -> Result<(Vec<ActivityPoint>, Vec<LapMarker>, Vec<ActivityEvent>), String> {
     struct ActivityCallback {
         points: Vec<ActivityPoint>,
         laps: Vec<LapMarker>,
+        events: Vec<ActivityEvent>,
     }
 
     impl FitParserCallback for ActivityCallback {
@@ -188,6 +202,29 @@ pub fn parse_activity(data: &[u8]) -> Result<(Vec<ActivityPoint>, Vec<LapMarker>
                         .and_then(|v| v.as_i32())
                         .map(|v| v as i8);
 
+                    // Extract extended metrics from registry
+                    let mut extras = HashMap::new();
+                    for metric_def in crate::convert::metric_registry::metrics().iter() {
+                        if let crate::convert::metric_registry::MetricSource::RecordField {
+                            field_num,
+                            scale,
+                            offset,
+                        } = &metric_def.source
+                        {
+                            if let Some(raw) = message.get(*field_num) {
+                                if let Some(val) = raw
+                                    .as_f64()
+                                    .or_else(|| raw.as_u16().map(|v| v as f64))
+                                    .or_else(|| raw.as_i32().map(|v| v as f64))
+                                    .or_else(|| raw.as_u32().map(|v| v as f64))
+                                {
+                                    extras
+                                        .insert(metric_def.key.to_string(), val / scale + offset);
+                                }
+                            }
+                        }
+                    }
+
                     self.points.push(ActivityPoint {
                         lat_deg,
                         lon_deg,
@@ -198,6 +235,7 @@ pub fn parse_activity(data: &[u8]) -> Result<(Vec<ActivityPoint>, Vec<LapMarker>
                         speed,
                         distance_m: distance,
                         temperature,
+                        extras,
                     });
                 }
                 mesg_num::LAP => {
@@ -239,6 +277,55 @@ pub fn parse_activity(data: &[u8]) -> Result<(Vec<ActivityPoint>, Vec<LapMarker>
                         total_elapsed_time_s: elapsed_time,
                     });
                 }
+                mesg_num::EVENT => {
+                    let evt = message
+                        .get(event_fields::EVENT)
+                        .and_then(|v| v.as_u16())
+                        .map(|v| v as u8);
+                    let evt_type = message
+                        .get(event_fields::EVENT_TYPE)
+                        .and_then(|v| v.as_u16())
+                        .map(|v| v as u8);
+                    let timestamp = message
+                        .get(event_fields::TIMESTAMP)
+                        .and_then(|v| v.as_u32())
+                        .map(|v| fit_util::fit_timestamp_to_unix(v));
+                    let data = message
+                        .get(event_fields::DATA)
+                        .and_then(|v| v.as_u32());
+
+                    if let (Some(event_type), Some(event_action), Some(ts)) = (evt, evt_type, timestamp) {
+                        // Only store useful event types
+                        let is_useful = matches!(
+                            event_type,
+                            event_type::TIMER
+                                | event_type::LAP
+                                | event_type::USER_MARKER
+                                | event_type::HR_HIGH_ALERT
+                                | event_type::HR_LOW_ALERT
+                                | event_type::SPEED_HIGH_ALERT
+                                | event_type::SPEED_LOW_ALERT
+                                | event_type::CAD_HIGH_ALERT
+                                | event_type::CAD_LOW_ALERT
+                                | event_type::POWER_HIGH_ALERT
+                                | event_type::POWER_LOW_ALERT
+                                | event_type::RECOVERY_HR
+                                | event_type::FRONT_GEAR_CHANGE
+                                | event_type::REAR_GEAR_CHANGE
+                                | event_type::OFF_COURSE
+                                | event_type::ELEV_HIGH_ALERT
+                                | event_type::ELEV_LOW_ALERT
+                        );
+                        if is_useful {
+                            self.events.push(ActivityEvent {
+                                timestamp_unix: ts,
+                                event_type,
+                                event_action,
+                                data,
+                            });
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -247,9 +334,74 @@ pub fn parse_activity(data: &[u8]) -> Result<(Vec<ActivityPoint>, Vec<LapMarker>
     let mut cb = ActivityCallback {
         points: Vec::new(),
         laps: Vec::new(),
+        events: Vec::new(),
     };
     parse_fit(data, &mut cb)?;
-    Ok((cb.points, cb.laps))
+    Ok((cb.points, cb.laps, cb.events))
+}
+
+/// Prune activity points using Douglas-Peucker line simplification.
+///
+/// `epsilon` is the maximum allowed deviation in meters — points that don't
+/// deviate more than this from the line between their neighbors are removed.
+/// Returns a new Vec with only the kept points (preserving order).
+pub fn prune_points(points: &[ActivityPoint], epsilon: f64) -> Vec<ActivityPoint> {
+    if points.len() <= 2 || epsilon <= 0.0 {
+        return points.to_vec();
+    }
+    let coords: Vec<(f64, f64)> = points.iter().map(|p| (p.lat_deg, p.lon_deg)).collect();
+    let keep = crate::fit_util::douglas_peucker(&coords, epsilon);
+    keep.into_iter().map(|i| points[i].clone()).collect()
+}
+
+/// Convert activity points to a FIT course file.
+///
+/// If `epsilon` > 0, points are pruned first using Douglas-Peucker.
+/// The course contains the track as course points with cumulative distance.
+pub fn activity_to_course_fit(
+    course_name: &str,
+    points: &[ActivityPoint],
+    epsilon: f64,
+) -> Result<Vec<u8>, String> {
+    let export_points = if epsilon > 0.0 {
+        prune_points(points, epsilon)
+    } else {
+        points.to_vec()
+    };
+
+    if export_points.is_empty() {
+        return Err("No points to export".to_string());
+    }
+
+    let mut course_points = Vec::new();
+    let mut cum_distance: f64 = 0.0;
+    let mut prev: Option<&ActivityPoint> = None;
+
+    for (i, p) in export_points.iter().enumerate() {
+        if let Some(prev_p) = prev {
+            cum_distance += crate::fit_util::haversine_distance_m(
+                prev_p.lat_deg, prev_p.lon_deg,
+                p.lat_deg, p.lon_deg,
+            );
+        }
+        let name = if i == 0 {
+            "Start".to_string()
+        } else if i == export_points.len() - 1 {
+            "End".to_string()
+        } else {
+            format!("WP{}", i)
+        };
+        course_points.push(crate::course::CoursePoint::new(
+            &name,
+            p.lat_deg,
+            p.lon_deg,
+            p.timestamp_unix.unwrap_or(0),
+            cum_distance as u32,
+        ));
+        prev = Some(p);
+    }
+
+    crate::course::encode_course(course_name, &course_points)
 }
 
 /// Convert activity points to a GPX file with track and lap waypoints.
@@ -336,17 +488,18 @@ mod tests {
             if path.extension().map(|e| e == "FIT").unwrap_or(false) {
                 let data = std::fs::read(&path).expect("Failed to read file");
                 match parse_activity(&data) {
-                    Ok((points, laps)) => {
+                    Ok((points, laps, events)) => {
                         println!(
-                            "  {:?}: {} track points, {} laps",
+                            "  {:?}: {} track points, {} laps, {} events",
                             path.file_name().unwrap(),
                             points.len(),
-                            laps.len()
+                            laps.len(),
+                            events.len()
                         );
                         if !points.is_empty() {
                             let p = &points[0];
-                            println!("    First point: ({}, {}) HR={:?} CAD={:?}", 
-                                p.lat_deg, p.lon_deg, p.heart_rate, p.cadence);
+                            println!("    First point: ({}, {}) HR={:?} CAD={:?} extras={:?}",
+                                p.lat_deg, p.lon_deg, p.heart_rate, p.cadence, p.extras.keys().collect::<Vec<_>>());
                         }
                     }
                     Err(e) => {
@@ -355,6 +508,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_parse_activity_extracts_extras() {
+        let path = "/home/gobuki/garmin-sync/ACTIVITY";
+        let entries = match std::fs::read_dir(path) {
+            Ok(e) => e,
+            Err(_) => {
+                eprintln!("Skipping test: {} not found", path);
+                return;
+            }
+        };
+
+        let mut found_any_extras = false;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map(|e| e == "FIT").unwrap_or(false) {
+                let data = std::fs::read(&path).expect("Failed to read file");
+                if let Ok((points, _, _)) = parse_activity(&data) {
+                    if let Some(p) = points.first() {
+                        if !p.extras.is_empty() {
+                            found_any_extras = true;
+                            println!("  {:?}: extras = {:?}", path.file_name().unwrap(), p.extras);
+                        }
+                    }
+                }
+            }
+        }
+        // We don't assert found_any_extras because it depends on what FIT files are available
+        println!("Found extras in at least one file: {}", found_any_extras);
+    }
+
+    #[test]
+    fn test_extras_extraction_uses_registry() {
+        use crate::convert::metric_registry::{metrics, MetricSource};
+        let record_metrics: Vec<&str> = metrics()
+            .iter()
+            .filter(|m| matches!(m.source, MetricSource::RecordField { .. }))
+            .map(|m| m.key)
+            .collect();
+        assert!(record_metrics.contains(&"power"));
+        assert!(record_metrics.contains(&"vertical_speed"));
+        assert!(record_metrics.contains(&"stride_length"));
     }
 
     #[test]
@@ -370,6 +566,7 @@ mod tests {
                 speed: Some(3.5),
                 distance_m: Some(0.0),
                 temperature: Some(22),
+                extras: HashMap::new(),
             },
             ActivityPoint {
                 lat_deg: 52.525000,
@@ -381,6 +578,7 @@ mod tests {
                 speed: Some(3.6),
                 distance_m: Some(210.0),
                 temperature: Some(22),
+                extras: HashMap::new(),
             },
         ];
 
@@ -416,6 +614,7 @@ mod tests {
                 speed: None,
                 distance_m: None,
                 temperature: None,
+                extras: HashMap::new(),
             },
             ActivityPoint {
                 lat_deg: 52.525000,
@@ -427,6 +626,7 @@ mod tests {
                 speed: None,
                 distance_m: None,
                 temperature: None,
+                extras: HashMap::new(),
             },
         ];
 
@@ -442,5 +642,72 @@ mod tests {
             reparsed.tracks[0].segments[0].points[0].heart_rate,
             Some(120)
         );
+    }
+
+    #[test]
+    fn test_activity_event_struct() {
+        let event = ActivityEvent {
+            timestamp_unix: 1700000000,
+            event_type: 0, // timer
+            event_action: 0, // start
+            data: None,
+        };
+        assert_eq!(event.event_type, 0);
+        assert_eq!(event.event_action, 0);
+        assert!(event.data.is_none());
+    }
+
+    #[test]
+    fn test_parse_activity_extracts_events() {
+        let path = "/home/gobuki/garmin-sync/ACTIVITY";
+        let entries = match std::fs::read_dir(path) {
+            Ok(e) => e,
+            Err(_) => {
+                eprintln!("Skipping test: {} not found", path);
+                return;
+            }
+        };
+
+        let mut total_events = 0;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map(|e| e == "FIT").unwrap_or(false) {
+                let data = std::fs::read(&path).expect("Failed to read file");
+                if let Ok((points, _laps, events)) = parse_activity(&data) {
+                    total_events += events.len();
+                    for event in &events {
+                        assert!(event.timestamp_unix > 0, "event timestamp should be > 0");
+                    }
+                    if !events.is_empty() {
+                        println!("  {:?}: {} events (types: {:?})",
+                            path.file_name().unwrap(),
+                            events.len(),
+                            events.iter().map(|e| e.event_type).collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+        println!("Total events found across all files: {}", total_events);
+    }
+
+    #[test]
+    fn test_event_constants_defined() {
+        assert_eq!(event_type::TIMER, 0);
+        assert_eq!(event_type::LAP, 9);
+        assert_eq!(event_type::USER_MARKER, 32);
+        assert_eq!(event_type::HR_HIGH_ALERT, 13);
+        assert_eq!(event_type::HR_LOW_ALERT, 14);
+        assert_eq!(event_type::SPEED_HIGH_ALERT, 15);
+        assert_eq!(event_type::SPEED_LOW_ALERT, 16);
+        assert_eq!(event_type::CAD_HIGH_ALERT, 17);
+        assert_eq!(event_type::CAD_LOW_ALERT, 18);
+        assert_eq!(event_type::POWER_HIGH_ALERT, 19);
+        assert_eq!(event_type::POWER_LOW_ALERT, 20);
+        assert_eq!(event_type::RECOVERY_HR, 21);
+        assert_eq!(event_type::FRONT_GEAR_CHANGE, 42);
+        assert_eq!(event_type::REAR_GEAR_CHANGE, 43);
+        assert_eq!(event_type::OFF_COURSE, 7);
+        assert_eq!(event_type::ELEV_HIGH_ALERT, 45);
+        assert_eq!(event_type::ELEV_LOW_ALERT, 46);
     }
 }

@@ -19,19 +19,27 @@ pub struct RetrofitBridge {
     courses_count: qt_property!(i32; READ courses_count NOTIFY data_changed),
     activity_count: qt_property!(i32; READ activity_count NOTIFY data_changed),
     auto_sync_from_watch: qt_property!(bool; READ auto_sync_from_watch WRITE set_auto_sync_from_watch NOTIFY auto_sync_from_watch_changed),
+    prune_gpx_export: qt_property!(bool; READ prune_gpx_export WRITE set_prune_gpx_export NOTIFY settings_changed),
+    prune_gpx_epsilon: qt_property!(f64; READ prune_gpx_epsilon WRITE set_prune_gpx_epsilon NOTIFY settings_changed),
     device_firmware: qt_property!(String; READ device_firmware NOTIFY data_changed),
     device_serial: qt_property!(String; READ device_serial NOTIFY data_changed),
     device_battery: qt_property!(i32; READ device_battery NOTIFY data_changed),
+    device_name: qt_property!(String; READ device_name NOTIFY data_changed),
+    device_hardware_version: qt_property!(String; READ device_hardware_version NOTIFY data_changed),
     user_weight: qt_property!(f64; READ user_weight NOTIFY data_changed),
     user_height: qt_property!(f64; READ user_height NOTIFY data_changed),
     user_resting_hr: qt_property!(i32; READ user_resting_hr NOTIFY data_changed),
     user_gender: qt_property!(String; READ user_gender NOTIFY data_changed),
+    user_age: qt_property!(i32; READ user_age NOTIFY data_changed),
+    user_wake_time: qt_property!(String; READ user_wake_time NOTIFY data_changed),
+    user_sleep_time: qt_property!(String; READ user_sleep_time NOTIFY data_changed),
 
     // Signals
     watch_changed: qt_signal!(),
     data_changed: qt_signal!(),
     error_occurred: qt_signal!(message: String),
     auto_sync_from_watch_changed: qt_signal!(),
+    settings_changed: qt_signal!(),
 
     // Methods exposed to QML
     check_watch: qt_method!(fn(&mut self)),
@@ -58,18 +66,27 @@ pub struct RetrofitBridge {
     load_courses: qt_method!(fn(&mut self) -> bool),
     load_device_info: qt_method!(fn(&mut self) -> bool),
     open_storage_settings: qt_method!(fn(&self)),
+    metric_registry: qt_method!(fn(&self) -> QVariantList),
+    activity_events: qt_method!(fn(&self, index: i32) -> QVariantList),
+    export_activity_gpx: qt_method!(fn(&self, index: i32, path: String) -> bool),
+    export_activity_csv: qt_method!(fn(&self, index: i32, path: String) -> bool),
+    export_activity_course: qt_method!(fn(&self, index: i32, path: String) -> bool),
+    search_places: qt_method!(fn(&self, query: String) -> QVariantList),
 
     // Internal state
     locations: Vec<LocationRecord>,
     courses: Vec<(String, Vec<CoursePoint>)>,
     activities: Vec<retrofit_core::convert::ActivitySummary>,
     activity_points_cache: Vec<Vec<ActivityPoint>>,
+    activity_events_cache: Vec<Vec<retrofit_core::convert::ActivityEvent>>,
     mount_path: Option<PathBuf>,
     auto_sync_from_watch_enabled: bool,
     tile_cache_dir: PathBuf,
     pending_tiles: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
-    pending_activities: Arc<Mutex<Vec<(retrofit_core::convert::ActivitySummary, Vec<ActivityPoint>)>>>,
+    pending_activities: Arc<Mutex<Vec<(retrofit_core::convert::ActivitySummary, Vec<ActivityPoint>, Vec<retrofit_core::convert::ActivityEvent>)>>>,
     loading_activities: bool,
+    prune_gpx_export_enabled: bool,
+    prune_gpx_epsilon_m: f64,
 }
 
 impl Default for RetrofitBridge {
@@ -82,10 +99,13 @@ impl Default for RetrofitBridge {
             courses_count: Default::default(),
             activity_count: Default::default(),
             auto_sync_from_watch: Default::default(),
+            prune_gpx_export: Default::default(),
+            prune_gpx_epsilon: Default::default(),
             watch_changed: Default::default(),
             data_changed: Default::default(),
             error_occurred: Default::default(),
             auto_sync_from_watch_changed: Default::default(),
+            settings_changed: Default::default(),
             check_watch: Default::default(),
             load_locations: Default::default(),
             save_locations: Default::default(),
@@ -109,6 +129,7 @@ impl Default for RetrofitBridge {
             courses: Default::default(),
             activities: Default::default(),
             activity_points_cache: Default::default(),
+            activity_events_cache: Default::default(),
             mount_path: Default::default(),
             auto_sync_from_watch_enabled: true,
             locations_dirty: false,
@@ -124,13 +145,26 @@ impl Default for RetrofitBridge {
             load_courses: Default::default(),
             load_device_info: Default::default(),
             open_storage_settings: Default::default(),
+            metric_registry: Default::default(),
+            activity_events: Default::default(),
+            export_activity_gpx: Default::default(),
+            export_activity_csv: Default::default(),
+            export_activity_course: Default::default(),
+            search_places: Default::default(),
             device_firmware: String::new(),
             device_serial: String::new(),
             device_battery: 0,
+            device_name: String::new(),
+            device_hardware_version: String::new(),
             user_weight: 0.0,
             user_height: 0.0,
             user_resting_hr: 0,
             user_gender: String::new(),
+            user_age: 0,
+            user_wake_time: String::new(),
+            user_sleep_time: String::new(),
+            prune_gpx_export_enabled: false,
+            prune_gpx_epsilon_m: 10.0,
         }
     }
 }
@@ -145,6 +179,24 @@ impl RetrofitBridge {
             .as_ref()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default()
+    }
+
+    fn prune_gpx_export(&self) -> bool {
+        self.prune_gpx_export_enabled
+    }
+
+    fn set_prune_gpx_export(&mut self, value: bool) {
+        self.prune_gpx_export_enabled = value;
+        self.settings_changed();
+    }
+
+    fn prune_gpx_epsilon(&self) -> f64 {
+        self.prune_gpx_epsilon_m
+    }
+
+    fn set_prune_gpx_epsilon(&mut self, value: f64) {
+        self.prune_gpx_epsilon_m = value.max(1.0);
+        self.settings_changed();
     }
 
     fn locations_count(&self) -> i32 {
@@ -175,6 +227,14 @@ impl RetrofitBridge {
         self.device_battery
     }
 
+    fn device_name(&self) -> String {
+        self.device_name.clone()
+    }
+
+    fn device_hardware_version(&self) -> String {
+        self.device_hardware_version.clone()
+    }
+
     fn user_weight(&self) -> f64 {
         self.user_weight
     }
@@ -191,6 +251,18 @@ impl RetrofitBridge {
         self.user_gender.clone()
     }
 
+    fn user_age(&self) -> i32 {
+        self.user_age
+    }
+
+    fn user_wake_time(&self) -> String {
+        self.user_wake_time.clone()
+    }
+
+    fn user_sleep_time(&self) -> String {
+        self.user_sleep_time.clone()
+    }
+
     fn set_auto_sync_from_watch(&mut self, enabled: bool) {
         if self.auto_sync_from_watch_enabled != enabled {
             self.auto_sync_from_watch_enabled = enabled;
@@ -202,7 +274,7 @@ impl RetrofitBridge {
     fn check_watch(&mut self) {
         match crate::mount::find_garmin_mount() {
             Some(path) => {
-                eprintln!("[bridge] check_watch: found mount at {}, current state: {}", 
+                eprintln!("[bridge] check_watch: found mount at {}, current state: {}",
                     path.display(), self.mount_path.is_some());
                 if self.mount_path.is_none() {
                     eprintln!("[bridge] check_watch: transitioning to connected");
@@ -211,13 +283,47 @@ impl RetrofitBridge {
                 }
             }
             None => {
-                eprintln!("[bridge] check_watch: no mount found, current state: {}", 
+                // Try to auto-mount the watch via UDisks2
+                if self.auto_mount_watch() {
+                    // Re-scan after mount attempt
+                    if let Some(path) = crate::mount::find_garmin_mount() {
+                        eprintln!("[bridge] check_watch: auto-mounted, found at {}", path.display());
+                        self.mount_path = Some(path);
+                        self.watch_changed();
+                        return;
+                    }
+                }
+                eprintln!("[bridge] check_watch: no mount found, current state: {}",
                     self.mount_path.is_some());
                 if self.mount_path.is_some() {
                     eprintln!("[bridge] check_watch: transitioning to disconnected");
                     self.mount_path = None;
                     self.watch_changed();
                 }
+            }
+        }
+    }
+
+    /// Try to auto-mount the Garmin watch via UDisks2 D-Bus.
+    fn auto_mount_watch(&self) -> bool {
+        let garmin_link = std::path::Path::new("/dev/disk/by-label/GARMIN");
+        if !garmin_link.exists() {
+            return false;
+        }
+        let device = match std::fs::canonicalize(garmin_link) {
+            Ok(p) => p.to_string_lossy().to_string(),
+            Err(_) => return false,
+        };
+        eprintln!("[bridge] auto_mount_watch: found GARMIN at {}, mounting via D-Bus", device);
+
+        match crate::dbus_mount::udisks_mount(&device) {
+            Ok(path) => {
+                eprintln!("[bridge] auto_mount_watch: mounted at {}", path);
+                true
+            }
+            Err(e) => {
+                eprintln!("[bridge] auto_mount_watch: error: {}", e);
+                false
             }
         }
     }
@@ -419,13 +525,13 @@ impl RetrofitBridge {
 
                         for path in fit_files {
                             if let Ok(data) = std::fs::read(&path) {
-                                if let Ok((points, laps)) = retrofit_core::convert::parse_activity(&data) {
+                                if let Ok((points, laps, events)) = retrofit_core::convert::parse_activity(&data) {
                                     let filename = path.file_name()
                                         .map(|f| f.to_string_lossy().to_string())
                                         .unwrap_or_default();
                                     let summary = retrofit_core::convert::summarize_activity(&filename, &points, &laps);
                                     if let Ok(mut vec) = pending.lock() {
-                                        vec.push((summary, points));
+                                        vec.push((summary, points, events));
                                     }
                                 }
                             }
@@ -447,7 +553,7 @@ impl RetrofitBridge {
                         elevation_gain_m: 0.0,
                         elevation_loss_m: 0.0,
                         lap_count: 0,
-                    }, Vec::new()));
+                    }, Vec::new(), Vec::new()));
                 }
             });
             true
@@ -460,23 +566,27 @@ impl RetrofitBridge {
     fn flush_activities(&mut self) -> bool {
         let mut changed = false;
         if let Ok(mut pending) = self.pending_activities.lock() {
-            while let Some((summary, points)) = pending.pop() {
+            while let Some((summary, points, events)) = pending.pop() {
                 if summary.filename.is_empty() && summary.start_time_unix == 0 {
                     // Sentinel: loading complete — sort by start time, newest first
                     self.loading_activities = false;
                     let mut paired: Vec<_> = self.activities.drain(..)
                         .zip(self.activity_points_cache.drain(..))
+                        .zip(self.activity_events_cache.drain(..))
+                        .map(|((s, p), e)| (s, p, e))
                         .collect();
                     paired.sort_by(|a, b| b.0.start_time_unix.cmp(&a.0.start_time_unix));
-                    for (s, p) in paired {
+                    for (s, p, e) in paired {
                         self.activities.push(s);
                         self.activity_points_cache.push(p);
+                        self.activity_events_cache.push(e);
                     }
                     changed = true;
                     continue;
                 }
                 self.activities.push(summary);
                 self.activity_points_cache.push(points);
+                self.activity_events_cache.push(events);
                 changed = true;
             }
         }
@@ -526,7 +636,232 @@ impl RetrofitBridge {
                 map.insert("hr".into(), (p.heart_rate.unwrap_or(0) as f64).to_qvariant());
                 map.insert("elevation".into(), p.elevation_m.unwrap_or(0.0).to_qvariant());
                 map.insert("temperature".into(), (p.temperature.unwrap_or(0) as f64).to_qvariant());
+                map.insert("cadence".into(), (p.cadence.unwrap_or(0) as f64).to_qvariant());
+                map.insert("timestamp".into(), (p.timestamp_unix.unwrap_or(0) as f64).to_qvariant());
+                for (key, &val) in &p.extras {
+                    map.insert(key.clone().into(), val.to_qvariant());
+                }
                 list.push(map.to_qvariant());
+            }
+        }
+        list
+    }
+
+    /// Get metric registry definitions for QML.
+    fn metric_registry(&self) -> QVariantList {
+        use retrofit_core::convert::metric_registry::{metrics, MetricSource};
+        let mut list = QVariantList::default();
+        for m in metrics().iter() {
+            let mut map = QVariantMap::default();
+            map.insert("key".into(), m.key.to_string().to_qvariant());
+            map.insert("label".into(), m.label.to_string().to_qvariant());
+            map.insert("unit".into(), m.unit.to_string().to_qvariant());
+            map.insert("color".into(), m.color.to_string().to_qvariant());
+            let cat = match m.category {
+                retrofit_core::convert::metric_registry::MetricCategory::Cardio => "Cardio",
+                retrofit_core::convert::metric_registry::MetricCategory::Pace => "Pace",
+                retrofit_core::convert::metric_registry::MetricCategory::Power => "Power",
+                retrofit_core::convert::metric_registry::MetricCategory::Elevation => "Elevation",
+                retrofit_core::convert::metric_registry::MetricCategory::Environment => "Environment",
+            };
+            map.insert("category".into(), cat.to_string().to_qvariant());
+            map.insert("displayScale".into(), m.display_scale.to_qvariant());
+            let is_core = matches!(m.source, MetricSource::CoreField(_));
+            map.insert("isCore".into(), is_core.to_qvariant());
+            let mut stops = QVariantList::default();
+            for &(val, col) in m.color_stops {
+                let mut pair = QVariantList::default();
+                pair.push(val.to_qvariant());
+                pair.push(col.to_string().to_qvariant());
+                stops.push(pair.to_qvariant());
+            }
+            map.insert("colorStops".into(), stops.to_qvariant());
+            list.push(map.to_qvariant());
+        }
+        list
+    }
+
+    /// Get activity events as a QVariantList for QML.
+    fn activity_events(&self, index: i32) -> QVariantList {
+        let mut list = QVariantList::default();
+        if let Some(events) = self.activity_events_cache.get(index as usize) {
+            for e in events {
+                let mut map = QVariantMap::default();
+                map.insert("timestamp".into(), (e.timestamp_unix as f64).to_qvariant());
+                map.insert("eventType".into(), (e.event_type as f64).to_qvariant());
+                map.insert("eventAction".into(), (e.event_action as f64).to_qvariant());
+                if let Some(d) = e.data {
+                    map.insert("data".into(), (d as f64).to_qvariant());
+                }
+                list.push(map.to_qvariant());
+            }
+        }
+        list
+    }
+
+    /// Export an activity to GPX format.
+    fn export_activity_gpx(&self, index: i32, path: String) -> bool {
+        if let (Some(points), Some(summary)) = (
+            self.activity_points_cache.get(index as usize),
+            self.activities.get(index as usize),
+        ) {
+            let export_points = if self.prune_gpx_export_enabled {
+                let original = points.len();
+                let pruned = retrofit_core::convert::prune_points(points, self.prune_gpx_epsilon_m);
+                self.error_occurred(format!("Pruned: {} -> {} points (epsilon={}m)", original, pruned.len(), self.prune_gpx_epsilon_m));
+                pruned
+            } else {
+                points.clone()
+            };
+            let gpx = retrofit_core::convert::activity_to_gpx(&summary.filename, &export_points, &[]);
+            match retrofit_core::gpx::write_gpx(&gpx) {
+                Ok(xml) => {
+                    if std::fs::write(&path, xml).is_ok() {
+                        self.error_occurred(format!("Exported to {}", path));
+                        true
+                    } else {
+                        self.error_occurred(format!("Failed to write {}", path));
+                        false
+                    }
+                }
+                Err(e) => {
+                    self.error_occurred(format!("GPX export error: {}", e));
+                    false
+                }
+            }
+        } else {
+            self.error_occurred("Activity not found".to_string());
+            false
+        }
+    }
+
+    /// Export an activity track points as CSV.
+    fn export_activity_csv(&self, index: i32, path: String) -> bool {
+        if let Some(points) = self.activity_points_cache.get(index as usize) {
+            let mut csv = String::from("timestamp,lat,lon,elevation,speed,heart_rate,cadence,temperature,distance_m\n");
+            for p in points {
+                csv.push_str(&format!(
+                    "{},{},{},{},{},{},{},{},{}\n",
+                    p.timestamp_unix.unwrap_or(0),
+                    p.lat_deg,
+                    p.lon_deg,
+                    p.elevation_m.unwrap_or(0.0),
+                    p.speed.unwrap_or(0.0),
+                    p.heart_rate.unwrap_or(0),
+                    p.cadence.unwrap_or(0),
+                    p.temperature.unwrap_or(0),
+                    p.distance_m.unwrap_or(0.0),
+                ));
+            }
+            if std::fs::write(&path, csv).is_ok() {
+                self.error_occurred(format!("Exported CSV to {}", path));
+                true
+            } else {
+                self.error_occurred(format!("Failed to write {}", path));
+                false
+            }
+        } else {
+            self.error_occurred("Activity not found".to_string());
+            false
+        }
+    }
+
+    /// Export an activity as a FIT course file.
+    fn export_activity_course(&self, index: i32, path: String) -> bool {
+        if let (Some(points), Some(summary)) = (
+            self.activity_points_cache.get(index as usize),
+            self.activities.get(index as usize),
+        ) {
+            let epsilon = if self.prune_gpx_export_enabled {
+                self.prune_gpx_epsilon_m
+            } else {
+                0.0
+            };
+            let original = points.len();
+            match retrofit_core::convert::activity_to_course_fit(&summary.filename, points, epsilon) {
+                Ok(fit_bytes) => {
+                    let pruned_info = if epsilon > 0.0 {
+                        let pruned = retrofit_core::convert::prune_points(points, epsilon);
+                        format!(" ({} -> {} points)", original, pruned.len())
+                    } else {
+                        String::new()
+                    };
+                    if std::fs::write(&path, &fit_bytes).is_ok() {
+                        self.error_occurred(format!("Exported course to {}{}", path, pruned_info));
+                        true
+                    } else {
+                        self.error_occurred(format!("Failed to write {}", path));
+                        false
+                    }
+                }
+                Err(e) => {
+                    self.error_occurred(format!("Course export error: {}", e));
+                    false
+                }
+            }
+        } else {
+            self.error_occurred("Activity not found".to_string());
+            false
+        }
+    }
+
+    /// Search for places using Nominatim (OpenStreetMap geocoding).
+    fn search_places(&self, query: String) -> QVariantList {
+        let mut list = QVariantList::default();
+        if query.trim().is_empty() {
+            return list;
+        }
+
+        // Check if query looks like coordinates (e.g., "52.52,13.40" or "52.52 13.40")
+        let coord_parts: Vec<&str> = if query.contains(',') {
+            query.split(',').map(|s| s.trim()).collect()
+        } else {
+            query.split_whitespace().collect()
+        };
+        if coord_parts.len() == 2 {
+            if let (Ok(lat), Ok(lon)) = (coord_parts[0].parse::<f64>(), coord_parts[1].parse::<f64>()) {
+                if lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0 {
+                    let mut map = QVariantMap::default();
+                    map.insert("displayName".into(), format!("{}, {}", lat, lon).to_qvariant());
+                    map.insert("lat".into(), lat.to_qvariant());
+                    map.insert("lon".into(), lon.to_qvariant());
+                    list.push(map.to_qvariant());
+                    return list;
+                }
+            }
+        }
+
+        // Use Nominatim for address search
+        let url = format!(
+            "https://nominatim.openstreetmap.org/search?q={}&format=json&limit=5&addressdetails=1",
+            urlencoding::encode(&query)
+        );
+        let response = minreq::get(&url)
+            .with_header("User-Agent", "harbour-retrofit/0.1")
+            .with_timeout(5)
+            .send();
+
+        match response {
+            Ok(resp) => {
+                if let Ok(body) = resp.as_str() {
+                    if let Ok(results) = serde_json::from_str::<serde_json::Value>(body) {
+                        if let Some(arr) = results.as_array() {
+                            for item in arr {
+                                let display_name = item["display_name"].as_str().unwrap_or("").to_string();
+                                let lat = item["lat"].as_str().unwrap_or("0").parse::<f64>().unwrap_or(0.0);
+                                let lon = item["lon"].as_str().unwrap_or("0").parse::<f64>().unwrap_or(0.0);
+                                let mut map = QVariantMap::default();
+                                map.insert("displayName".into(), display_name.to_qvariant());
+                                map.insert("lat".into(), lat.to_qvariant());
+                                map.insert("lon".into(), lon.to_qvariant());
+                                list.push(map.to_qvariant());
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                self.error_occurred(format!("Search error: {}", e));
             }
         }
         list
@@ -620,7 +955,7 @@ impl RetrofitBridge {
     /// Load device info and user profile from watch.
     fn load_device_info(&mut self) -> bool {
         if let Some(ref mount) = self.mount_path {
-            // Try settings file first for user profile
+            // Read SETTINGS.FIT for user profile + device name
             let settings_path = mount.join("GARMIN").join("SETTINGS").join("SETTINGS.FIT");
             if settings_path.exists() {
                 if let Ok(data) = std::fs::read(&settings_path) {
@@ -630,29 +965,98 @@ impl RetrofitBridge {
                         age: u8,
                         resting_hr: u8,
                         gender: u8,
+                        wake_time: u32,
+                        sleep_time: u32,
+                        device_name: String,
                     }
                     impl retrofit_core::fit::parser::FitParserCallback for SettingsCallback {
                         fn on_message(&mut self, global_msg_num: u16, message: &retrofit_core::fit::message::DataMessage) {
                             if global_msg_num == 3 { // USER_PROFILE
-                                if let Some(v) = message.get(4) { if let Some(w) = v.as_u16() { self.weight = w; } }
-                                if let Some(v) = message.get(5) {
-                                    // Try uint8 first, then uint16
+                                if let Some(v) = message.get(1) { if let Some(g) = v.as_u8() { self.gender = g; } }
+                                if let Some(v) = message.get(2) { if let Some(a) = v.as_u8() { self.age = a; } }
+                                if let Some(v) = message.get(3) {
                                     if let Some(h) = v.as_u8() { self.height = h as u16; }
                                     else if let Some(h) = v.as_u16() { self.height = h; }
                                 }
-                                if let Some(v) = message.get(6) { if let Some(a) = v.as_u8() { self.age = a; } }
-                                if let Some(v) = message.get(22) { if let Some(hr) = v.as_u8() { self.resting_hr = hr; } }
-                                if let Some(v) = message.get(1) { if let Some(g) = v.as_u8() { self.gender = g; } }
+                                if let Some(v) = message.get(4) { if let Some(w) = v.as_u16() { self.weight = w; } }
+                                if let Some(v) = message.get(8) { if let Some(hr) = v.as_u8() { self.resting_hr = hr; } }
+                                if let Some(v) = message.get(28) { if let Some(t) = v.as_u32() { self.wake_time = t; } }
+                                if let Some(v) = message.get(29) { if let Some(t) = v.as_u32() { self.sleep_time = t; } }
+                            }
+                            if global_msg_num == 127 { // DEVICE_SETTINGS (Garmin extension)
+                                if let Some(v) = message.get(3) {
+                                    if let retrofit_core::fit::types::FitValue::String(s) = v {
+                                        if !s.is_empty() { self.device_name = s.clone(); }
+                                    }
+                                }
                             }
                         }
                     }
-                    let mut cb = SettingsCallback { weight: 0, height: 0, age: 0, resting_hr: 0, gender: 0 };
+                    let mut cb = SettingsCallback { weight: 0, height: 0, age: 0, resting_hr: 0, gender: 0, wake_time: 0, sleep_time: 0, device_name: String::new() };
                     if retrofit_core::fit::parser::parse_fit(&data, &mut cb).is_ok() {
                         self.user_weight = if cb.weight > 0 { cb.weight as f64 / 10.0 } else { 0.0 };
                         self.user_height = cb.height as f64;
                         self.user_resting_hr = cb.resting_hr as i32;
+                        self.user_age = cb.age as i32;
                         self.user_gender = if cb.gender == 1 { "Male".to_string() } else if cb.gender == 0 { "Female".to_string() } else { String::new() };
-                        eprintln!("[bridge] load_device_info: weight_raw={} height_raw={} resting_hr={} gender={}", cb.weight, cb.height, cb.resting_hr, cb.gender);
+                        self.user_wake_time = if cb.wake_time > 0 && cb.wake_time < 86400 {
+                            format!("{:02}:{:02}", cb.wake_time / 3600, (cb.wake_time % 3600) / 60)
+                        } else { String::new() };
+                        self.user_sleep_time = if cb.sleep_time > 0 && cb.sleep_time < 86400 {
+                            format!("{:02}:{:02}", cb.sleep_time / 3600, (cb.sleep_time % 3600) / 60)
+                        } else { String::new() };
+                        if !cb.device_name.is_empty() {
+                            self.device_name = cb.device_name;
+                        }
+                    }
+                }
+            }
+
+            // Read DEVICE.FIT for hardware version and battery
+            let device_fit_path = mount.join("GARMIN").join("DEVICE.FIT");
+            if device_fit_path.exists() {
+                if let Ok(data) = std::fs::read(&device_fit_path) {
+                    struct DeviceFitCallback {
+                        hardware_version: u8,
+                        battery_level: u8,
+                        battery_voltage: u16,
+                        battery_status: u8,
+                        serial: u32,
+                        product: u16,
+                        software_version: u16,
+                    }
+                    impl retrofit_core::fit::parser::FitParserCallback for DeviceFitCallback {
+                        fn on_message(&mut self, global_msg_num: u16, message: &retrofit_core::fit::message::DataMessage) {
+                            if global_msg_num == 0 { // FILE_ID
+                                if let Some(v) = message.get(3) { if let Some(s) = v.as_u32() { self.serial = s; } }
+                                if let Some(v) = message.get(2) { if let Some(p) = v.as_u16() { self.product = p; } }
+                            }
+                            if global_msg_num == 49 { // FILE_CREATOR
+                                if let Some(v) = message.get(0) { if let Some(s) = v.as_u16() { self.software_version = s; } }
+                            }
+                            if global_msg_num == 23 { // DEVICE_INFO
+                                if let Some(v) = message.get(6) { if let Some(h) = v.as_u8() { self.hardware_version = h; } }
+                                if let Some(v) = message.get(32) { if let Some(b) = v.as_u8() { self.battery_level = b; } }
+                                if let Some(v) = message.get(10) { if let Some(v) = v.as_u16() { self.battery_voltage = v; } }
+                                if let Some(v) = message.get(11) { if let Some(s) = v.as_u8() { self.battery_status = s; } }
+                            }
+                        }
+                    }
+                    let mut cb = DeviceFitCallback { hardware_version: 0, battery_level: 0, battery_voltage: 0, battery_status: 0, serial: 0, product: 0, software_version: 0 };
+                    if retrofit_core::fit::parser::parse_fit(&data, &mut cb).is_ok() {
+                        if cb.hardware_version > 0 {
+                            self.device_hardware_version = format!("v{}", cb.hardware_version);
+                        }
+                        if cb.battery_level > 0 && cb.battery_level <= 100 {
+                            self.device_battery = cb.battery_level as i32;
+                        } else if cb.battery_voltage > 0 {
+                            self.device_battery = (cb.battery_voltage as f64 / 256.0 * 100.0) as i32;
+                            if self.device_battery > 100 { self.device_battery = 100; }
+                        }
+                        // Also use DEVICE.FIT for serial/product if not yet set from activity files
+                        if self.device_serial.is_empty() || self.device_serial == "Unknown" {
+                            if cb.serial > 0 { self.device_serial = format!("{}", cb.serial); }
+                        }
                     }
                 }
             }
@@ -762,16 +1166,9 @@ impl RetrofitBridge {
 
     /// Open Sailfish OS storage settings page via D-Bus.
     fn open_storage_settings(&self) {
-        let _ = std::process::Command::new("dbus-send")
-            .args(&[
-                "--session",
-                "--type=method_call",
-                "--dest=com.jolla.settings",
-                "/com/jolla/settings",
-                "com.jolla.settings.openPage",
-                "string:storage",
-            ])
-            .spawn();
+        if let Err(e) = crate::dbus_mount::open_storage_settings() {
+            eprintln!("[bridge] open_storage_settings: {}", e);
+        }
     }
 
     /// Request a map tile download. Returns immediately; emits tile_ready when done.

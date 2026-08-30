@@ -2,6 +2,7 @@ use qmetaobject::*;
 use std::ffi::CStr;
 
 mod bridge;
+mod dbus_mount;
 mod mount;
 
 fn main() {
