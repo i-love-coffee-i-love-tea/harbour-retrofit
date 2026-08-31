@@ -10,6 +10,7 @@ ApplicationWindow {
 
     Component.onCompleted: {
         pageStack.forceActiveFocus()
+        bridge.load_locations_from_local()
         bridge.load_activities()
         bridge.load_courses()
         bridge.check_watch()
@@ -30,9 +31,6 @@ ApplicationWindow {
 
         onWatch_changed: {
             if (watch_connected) {
-                bridge.sync_from_watch()
-                bridge.load_activities()
-                bridge.load_courses()
                 bridge.load_device_info()
             }
         }

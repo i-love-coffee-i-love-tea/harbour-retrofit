@@ -4,6 +4,13 @@ import Sailfish.Silica 1.0
 Page {
     id: mainPage
 
+    Timer {
+        interval: 200
+        running: bridge.syncing
+        repeat: true
+        onTriggered: bridge.flush_activities()
+    }
+
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: column.height
@@ -41,16 +48,12 @@ Page {
             }
             MenuItem {
                 text: "Sync from Device"
-                enabled: bridge.watch_connected
-                onClicked: {
-                    bridge.sync_from_watch()
-                    bridge.load_activities()
-                    bridge.load_courses()
-                }
+                enabled: bridge.watch_connected && !bridge.syncing
+                onClicked: bridge.sync_from_watch()
             }
             MenuItem {
                 text: "Sync to Device"
-                enabled: bridge.watch_connected
+                enabled: bridge.watch_connected && !bridge.syncing
                 onClicked: bridge.sync_to_watch()
             }
         }
@@ -84,11 +87,15 @@ Page {
                 }
             }
 
-            Button {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: "Open Storage Settings"
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                text: "Connect your watch via USB and mount the storage to sync data"
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeSmall
+                wrapMode: Text.WordWrap
+                horizontalAlignment: Text.AlignHCenter
                 visible: !bridge.watch_connected
-                onClicked: bridge.open_storage_settings()
             }
 
             Label {
@@ -97,7 +104,26 @@ Page {
                 text: bridge.sync_status
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeSmall
-                visible: bridge.sync_status !== ""
+                visible: bridge.sync_status !== "" && !bridge.syncing
+            }
+
+            Row {
+                x: Theme.horizontalPageMargin
+                spacing: Theme.paddingMedium
+                visible: bridge.syncing
+
+                BusyIndicator {
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: BusyIndicatorSize.Small
+                    running: bridge.syncing
+                }
+
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: bridge.sync_progress_text
+                    color: Theme.highlightColor
+                    font.pixelSize: Theme.fontSizeSmall
+                }
             }
 
             // Quick actions

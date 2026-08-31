@@ -25,6 +25,8 @@ pub struct RetrofitBridge {
     sync_courses_from: qt_property!(bool; READ sync_courses_from WRITE set_sync_courses_from NOTIFY settings_changed),
     sync_courses_to: qt_property!(bool; READ sync_courses_to WRITE set_sync_courses_to NOTIFY settings_changed),
     sync_status: qt_property!(String; READ sync_status NOTIFY data_changed),
+    syncing: qt_property!(bool; READ syncing NOTIFY sync_progress_changed),
+    sync_progress_text: qt_property!(String; READ sync_progress_text NOTIFY sync_progress_changed),
     prune_gpx_export: qt_property!(bool; READ prune_gpx_export WRITE set_prune_gpx_export NOTIFY settings_changed),
     prune_gpx_epsilon: qt_property!(f64; READ prune_gpx_epsilon WRITE set_prune_gpx_epsilon NOTIFY settings_changed),
     device_firmware: qt_property!(String; READ device_firmware NOTIFY data_changed),
@@ -45,10 +47,12 @@ pub struct RetrofitBridge {
     data_changed: qt_signal!(),
     error_occurred: qt_signal!(message: String),
     settings_changed: qt_signal!(),
+    sync_progress_changed: qt_signal!(),
 
     // Methods exposed to QML
     check_watch: qt_method!(fn(&mut self)),
     load_locations: qt_method!(fn(&mut self, path: String) -> bool),
+    load_locations_from_local: qt_method!(fn(&mut self) -> bool),
     save_locations: qt_method!(fn(&self, path: String) -> bool),
     export_locations_gpx: qt_method!(fn(&self, path: String) -> bool),
     import_locations_gpx: qt_method!(fn(&mut self, path: String) -> bool),
@@ -70,7 +74,6 @@ pub struct RetrofitBridge {
     is_loading_activities: qt_method!(fn(&self) -> bool),
     load_courses: qt_method!(fn(&mut self) -> bool),
     load_device_info: qt_method!(fn(&mut self) -> bool),
-    open_storage_settings: qt_method!(fn(&self)),
     metric_registry: qt_method!(fn(&self) -> QVariantList),
     activity_events: qt_method!(fn(&self, index: i32) -> QVariantList),
     export_activity_gpx: qt_method!(fn(&self, index: i32, path: String) -> bool),
@@ -89,6 +92,7 @@ pub struct RetrofitBridge {
     tile_cache_dir: PathBuf,
     pending_tiles: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     pending_activities: Arc<Mutex<Vec<(retrofit_core::convert::ActivitySummary, Vec<ActivityPoint>, Vec<retrofit_core::convert::ActivityEvent>)>>>,
+    sync_progress_shared: Arc<Mutex<String>>,
     loading_activities: bool,
     prune_gpx_export_enabled: bool,
     prune_gpx_epsilon_m: f64,
@@ -116,8 +120,12 @@ impl Default for RetrofitBridge {
             data_changed: Default::default(),
             error_occurred: Default::default(),
             settings_changed: Default::default(),
+            sync_progress_changed: Default::default(),
+            syncing: Default::default(),
+            sync_progress_text: Default::default(),
             check_watch: Default::default(),
             load_locations: Default::default(),
+            load_locations_from_local: Default::default(),
             save_locations: Default::default(),
             export_locations_gpx: Default::default(),
             import_locations_gpx: Default::default(),
@@ -152,12 +160,12 @@ impl Default for RetrofitBridge {
             },
             pending_tiles: Arc::new(Mutex::new(std::collections::HashMap::new())),
             pending_activities: Arc::new(Mutex::new(Vec::new())),
+            sync_progress_shared: Arc::new(Mutex::new(String::new())),
             loading_activities: false,
             flush_activities: Default::default(),
             is_loading_activities: Default::default(),
             load_courses: Default::default(),
             load_device_info: Default::default(),
-            open_storage_settings: Default::default(),
             metric_registry: Default::default(),
             activity_events: Default::default(),
             export_activity_gpx: Default::default(),
@@ -248,6 +256,9 @@ impl RetrofitBridge {
         format!("Activities: {} · Locations: {} · Courses: {}", act, loc, cou)
     }
 
+    fn syncing(&self) -> bool { self.syncing }
+    fn sync_progress_text(&self) -> String { self.sync_progress_text.clone() }
+
     fn device_firmware(&self) -> String {
         self.device_firmware.clone()
     }
@@ -300,56 +311,16 @@ impl RetrofitBridge {
     fn check_watch(&mut self) {
         match crate::mount::find_garmin_mount() {
             Some(path) => {
-                eprintln!("[bridge] check_watch: found mount at {}, current state: {}",
-                    path.display(), self.mount_path.is_some());
                 if self.mount_path.is_none() {
-                    eprintln!("[bridge] check_watch: transitioning to connected");
                     self.mount_path = Some(path);
                     self.watch_changed();
                 }
             }
             None => {
-                // Try to auto-mount the watch via UDisks2
-                if self.auto_mount_watch() {
-                    // Re-scan after mount attempt
-                    if let Some(path) = crate::mount::find_garmin_mount() {
-                        eprintln!("[bridge] check_watch: auto-mounted, found at {}", path.display());
-                        self.mount_path = Some(path);
-                        self.watch_changed();
-                        return;
-                    }
-                }
-                eprintln!("[bridge] check_watch: no mount found, current state: {}",
-                    self.mount_path.is_some());
                 if self.mount_path.is_some() {
-                    eprintln!("[bridge] check_watch: transitioning to disconnected");
                     self.mount_path = None;
                     self.watch_changed();
                 }
-            }
-        }
-    }
-
-    /// Try to auto-mount the Garmin watch via UDisks2 D-Bus.
-    fn auto_mount_watch(&self) -> bool {
-        let garmin_link = std::path::Path::new("/dev/disk/by-label/GARMIN");
-        if !garmin_link.exists() {
-            return false;
-        }
-        let device = match std::fs::canonicalize(garmin_link) {
-            Ok(p) => p.to_string_lossy().to_string(),
-            Err(_) => return false,
-        };
-        eprintln!("[bridge] auto_mount_watch: found GARMIN at {}, mounting via D-Bus", device);
-
-        match crate::dbus_mount::udisks_mount(&device) {
-            Ok(path) => {
-                eprintln!("[bridge] auto_mount_watch: mounted at {}", path);
-                true
-            }
-            Err(e) => {
-                eprintln!("[bridge] auto_mount_watch: error: {}", e);
-                false
             }
         }
     }
@@ -491,6 +462,9 @@ impl RetrofitBridge {
             None => { self.error_occurred("Watch not connected".to_string()); return false; }
         };
         self.ensure_data_dirs();
+        self.syncing = true;
+        self.sync_progress_text = "Copying files...".to_string();
+        self.sync_progress_changed();
         let mut synced_any = false;
 
         // Activities: copy .fit files from watch to local
@@ -548,6 +522,12 @@ impl RetrofitBridge {
                 }
             }
         }
+
+        // Load activities from local (with progress)
+        self.load_activities();
+        // Load courses from local
+        self.courses.clear();
+        self.load_courses();
 
         self.data_changed();
         synced_any
@@ -652,65 +632,85 @@ impl RetrofitBridge {
         self.loading_activities = true;
 
         let pending = self.pending_activities.clone();
+        let progress = self.sync_progress_shared.clone();
         let dir = activity_dir.to_path_buf();
 
         std::thread::spawn(move || {
             match std::fs::read_dir(&dir) {
-                    Ok(entries) => {
-                        let mut fit_files: Vec<_> = entries.flatten()
-                            .filter(|e| e.path().extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")))
-                            .map(|e| e.path())
-                            .collect();
-                        // Sort by modification time, newest first
-                        fit_files.sort_by(|a, b| {
-                            let ta = std::fs::metadata(a).and_then(|m| m.modified()).ok();
-                            let tb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
-                            tb.cmp(&ta)
-                        });
+                Ok(entries) => {
+                    let mut fit_files: Vec<_> = entries.flatten()
+                        .filter(|e| e.path().extension().map_or(false, |e| e.eq_ignore_ascii_case("fit")))
+                        .map(|e| e.path())
+                        .collect();
+                    // Sort by modification time, newest first
+                    fit_files.sort_by(|a, b| {
+                        let ta = std::fs::metadata(a).and_then(|m| m.modified()).ok();
+                        let tb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
+                        tb.cmp(&ta)
+                    });
 
-                        for path in fit_files {
-                            if let Ok(data) = std::fs::read(&path) {
-                                if let Ok((points, laps, events)) = retrofit_core::convert::parse_activity(&data) {
-                                    let filename = path.file_name()
-                                        .map(|f| f.to_string_lossy().to_string())
-                                        .unwrap_or_default();
-                                    let summary = retrofit_core::convert::summarize_activity(&filename, &points, &laps);
-                                    if let Ok(mut vec) = pending.lock() {
-                                        vec.push((summary, points, events));
-                                    }
+                    let total = fit_files.len();
+                    for (i, path) in fit_files.iter().enumerate() {
+                        if let Ok(mut p) = progress.lock() {
+                            *p = format!("Loading activities... {}/{}", i + 1, total);
+                        }
+                        if let Ok(data) = std::fs::read(path) {
+                            if let Ok((points, laps, events)) = retrofit_core::convert::parse_activity(&data) {
+                                let filename = path.file_name()
+                                    .map(|f| f.to_string_lossy().to_string())
+                                    .unwrap_or_default();
+                                let summary = retrofit_core::convert::summarize_activity(&filename, &points, &laps);
+                                if let Ok(mut vec) = pending.lock() {
+                                    vec.push((summary, points, events));
                                 }
                             }
                         }
                     }
-                    Err(_) => {}
                 }
-                // Sentinel: loading complete
-                if let Ok(mut vec) = pending.lock() {
-                    vec.push((retrofit_core::convert::ActivitySummary {
-                        filename: String::new(),
-                        start_time_unix: 0,
-                        duration_s: 0.0,
-                        distance_m: 0.0,
-                        avg_speed_ms: 0.0,
-                        max_speed_ms: 0.0,
-                        avg_heart_rate: None,
-                        max_heart_rate: None,
-                        elevation_gain_m: 0.0,
-                        elevation_loss_m: 0.0,
-                        lap_count: 0,
-                    }, Vec::new(), Vec::new()));
-                }
-            });
+                Err(_) => {}
+            }
+            // Clear progress text
+            if let Ok(mut p) = progress.lock() {
+                p.clear();
+            }
+            // Sentinel: loading complete
+            if let Ok(mut vec) = pending.lock() {
+                vec.push((retrofit_core::convert::ActivitySummary {
+                    filename: String::new(),
+                    start_time_unix: 0,
+                    duration_s: 0.0,
+                    distance_m: 0.0,
+                    avg_speed_ms: 0.0,
+                    max_speed_ms: 0.0,
+                    avg_heart_rate: None,
+                    max_heart_rate: None,
+                    elevation_gain_m: 0.0,
+                    elevation_loss_m: 0.0,
+                    lap_count: 0,
+                }, Vec::new(), Vec::new()));
+            }
+        });
         true
     }
 
     fn flush_activities(&mut self) -> bool {
+        // Sync progress text from background thread
+        if let Ok(p) = self.sync_progress_shared.lock() {
+            if self.sync_progress_text != *p {
+                self.sync_progress_text = p.clone();
+                self.sync_progress_changed();
+            }
+        }
+
         let mut changed = false;
         if let Ok(mut pending) = self.pending_activities.lock() {
             while let Some((summary, points, events)) = pending.pop() {
                 if summary.filename.is_empty() && summary.start_time_unix == 0 {
                     // Sentinel: loading complete — sort by start time, newest first
                     self.loading_activities = false;
+                    self.syncing = false;
+                    self.sync_progress_text.clear();
+                    self.sync_progress_changed();
                     let mut paired: Vec<_> = self.activities.drain(..)
                         .zip(self.activity_points_cache.drain(..))
                         .zip(self.activity_events_cache.drain(..))
@@ -1304,13 +1304,6 @@ impl RetrofitBridge {
             false
         } else {
             false
-        }
-    }
-
-    /// Open Sailfish OS storage settings page via D-Bus.
-    fn open_storage_settings(&self) {
-        if let Err(e) = crate::dbus_mount::open_storage_settings() {
-            eprintln!("[bridge] open_storage_settings: {}", e);
         }
     }
 
