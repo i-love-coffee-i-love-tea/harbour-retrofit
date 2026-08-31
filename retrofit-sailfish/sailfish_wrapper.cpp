@@ -5,9 +5,6 @@
 #include <QUrl>
 #include <QString>
 #include <QFileInfo>
-#include <QDBusMessage>
-#include <QDBusConnection>
-#include <QDBusInterface>
 
 extern "C" {
     // Create QGuiApplication via sailfishapp
@@ -37,16 +34,5 @@ extern "C" {
     // Execute the application event loop
     int sailfish_app_exec() {
         return QGuiApplication::exec();
-    }
-
-    // Open Sailfish OS storage settings page via D-Bus
-    void open_storage_settings() {
-        QDBusInterface iface(
-            "com.jolla.settings",
-            "/com/jolla/settings/ui",
-            "com.jolla.settings.ui",
-            QDBusConnection::sessionBus()
-        );
-        iface.call("showPage", "system_settings/system/storage");
     }
 }

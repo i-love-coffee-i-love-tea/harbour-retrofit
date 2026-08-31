@@ -1,7 +1,7 @@
 Name:       harbour-retrofit
 Summary:    RetroFIT — Garmin FIT file manager
 Version:    0.1.0
-Release:    127
+Release:    133
 Group:      Utilities
 License:    MIT
 URL:        https://github.com/gobuki/retrofit
@@ -69,25 +69,21 @@ Name=RetroFIT
 
 [X-Sailjail]
 Permissions=Internet RemovableMedia UserDirs
-DBusSystemTalk=org.freedesktop.UDisks2
 PrivateBin=harbour-retrofit
 OrganizationName=org.gobuki
 ApplicationName=harbour-retrofit
 EOF
 
-mkdir -p %{buildroot}%{_datadir}/mapplauncherd/privileges.d
-install -m 644 %{_sourcedir}/%{name}.privileges %{buildroot}%{_datadir}/mapplauncherd/privileges.d/
-
 mkdir -p %{buildroot}%{_sysconfdir}/sailjail/permissions
 install -m 644 %{_sourcedir}/%{name}.profile %{buildroot}%{_sysconfdir}/sailjail/permissions/
 
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/86x86/apps
-# TODO: install app icon
+install -m 644 %{_sourcedir}/%{name}.png %{buildroot}%{_datadir}/icons/hicolor/86x86/apps/%{name}.png
 
 %files
 %defattr(-,root,root,-)
 %{_bindir}/%{name}
 %{_datadir}/%{name}/qml
 %{_datadir}/applications/%{name}.desktop
-%{_datadir}/mapplauncherd/privileges.d/%{name}.privileges
 %config %{_sysconfdir}/sailjail/permissions/%{name}.profile
+%{_datadir}/icons/hicolor/86x86/apps/%{name}.png

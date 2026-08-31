@@ -62,11 +62,15 @@ Page {
                         font.pixelSize: Theme.fontSizeSmall
                     }
 
-                    Button {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "Open Storage Settings"
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * Theme.horizontalPageMargin
+                        text: "Connect your watch via USB and mount the storage to sync data"
+                        color: Theme.secondaryColor
+                        font.pixelSize: Theme.fontSizeSmall
+                        wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignHCenter
                         visible: !bridge.watch_connected
-                        onClicked: bridge.open_storage_settings()
                     }
                 }
             }

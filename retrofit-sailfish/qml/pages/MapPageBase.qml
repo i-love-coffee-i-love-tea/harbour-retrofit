@@ -236,10 +236,8 @@ Item {
                     var z = zoomLevel
                     var lonPerPx = 360 / (Math.pow(2, z) * tileSize)
                     var latPerPx = 360 / (Math.pow(2, z) * tileSize) * Math.cos(centerLat * Math.PI / 180)
-
                     centerLon -= dx * lonPerPx
                     centerLat += dy * latPerPx
-
                     lastX = mouse.x
                     lastY = mouse.y
                     updateTiles()
@@ -257,8 +255,6 @@ Item {
                 isPanning = false
             }
         }
-
-
     }
 
     // Undo button overlay

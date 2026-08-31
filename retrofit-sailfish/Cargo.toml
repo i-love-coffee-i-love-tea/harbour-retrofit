@@ -4,10 +4,6 @@ version = "0.1.0"
 edition = "2021"
 description = "RetroFIT — Garmin FIT file manager for Sailfish OS"
 
-[[bin]]
-name = "tile-test"
-path = "src/tile-test.rs"
-
 [dependencies]
 retrofit-core = { path = "../retrofit-core" }
 qmetaobject = "0.2"
