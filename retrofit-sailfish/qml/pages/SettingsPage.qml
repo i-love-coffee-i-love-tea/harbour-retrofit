@@ -24,21 +24,21 @@ Page {
 
             TextSwitch {
                 text: "Activities"
-                description: "Sync activity files from watch to phone"
+                description: "Sync activity files from device to phone"
                 checked: bridge.sync_activities_from
                 onCheckedChanged: bridge.sync_activities_from = checked
             }
 
             TextSwitch {
                 text: "Locations"
-                description: "Sync saved locations from watch to phone"
+                description: "Sync saved locations from device to phone"
                 checked: bridge.sync_locations_from
                 onCheckedChanged: bridge.sync_locations_from = checked
             }
 
             TextSwitch {
                 text: "Courses"
-                description: "Sync course files from watch to phone"
+                description: "Sync course files from device to phone"
                 checked: bridge.sync_courses_from
                 onCheckedChanged: bridge.sync_courses_from = checked
             }
@@ -49,21 +49,21 @@ Page {
 
             TextSwitch {
                 text: "Activities"
-                description: "Sync activity files from phone to watch"
+                description: "Sync activity files from phone to device"
                 checked: bridge.sync_activities_to
                 onCheckedChanged: bridge.sync_activities_to = checked
             }
 
             TextSwitch {
                 text: "Locations"
-                description: "Sync saved locations from phone to watch"
+                description: "Sync saved locations from phone to device"
                 checked: bridge.sync_locations_to
                 onCheckedChanged: bridge.sync_locations_to = checked
             }
 
             TextSwitch {
                 text: "Courses"
-                description: "Sync course files from phone to watch"
+                description: "Sync course files from phone to device"
                 checked: bridge.sync_courses_to
                 onCheckedChanged: bridge.sync_courses_to = checked
             }
