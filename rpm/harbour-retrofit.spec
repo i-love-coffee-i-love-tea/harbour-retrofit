@@ -4,7 +4,7 @@ Version:    0.1.0
 Release:    148
 Group:      Utilities
 License:    MIT
-URL:        https://github.com/gobuki/retrofit
+URL:        https://github.com/gobuki/harbour-retrofit
 Source0:    %{name}-%{version}.tar.bz2
 Requires:   sailfishsilica-qt5 >= 0.10.9
 BuildRequires:  pkgconfig(sailfishapp) >= 1.0.2
