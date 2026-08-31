@@ -17,36 +17,6 @@ Page {
 
         PullDownMenu {
             MenuItem {
-                text: "About"
-                onClicked: pageStack.push(Qt.resolvedUrl("AboutPage.qml"))
-            }
-            MenuItem {
-                text: "Device"
-                onClicked: pageStack.push(Qt.resolvedUrl("DevicePage.qml"))
-            }
-            MenuItem {
-                text: "Settings"
-                onClicked: pageStack.push(Qt.resolvedUrl("SettingsPage.qml"))
-            }
-            MenuItem {
-                text: "New Course"
-                onClicked: pageStack.push(Qt.resolvedUrl("NewCoursePage.qml"))
-            }
-            MenuItem {
-                text: "Add Location"
-                onClicked: pageStack.push(Qt.resolvedUrl("NewLocationPage.qml"))
-            }
-            MenuItem {
-                text: "Locations"
-                enabled: bridge.locations_count > 0
-                onClicked: pageStack.push(Qt.resolvedUrl("LocationMapPage.qml"))
-            }
-            MenuItem {
-                text: "Activities"
-                enabled: bridge.watch_connected
-                onClicked: pageStack.push(Qt.resolvedUrl("ActivitiesMapPage.qml"))
-            }
-            MenuItem {
                 text: "Sync from Device"
                 enabled: bridge.watch_connected && !bridge.syncing
                 onClicked: bridge.sync_from_watch()
@@ -64,47 +34,58 @@ Page {
 
             PageHeader {
                 title: "RetroFIT"
-                description: bridge.watch_connected ? "Device connected" : "No device"
             }
 
-            Row {
-                x: Theme.horizontalPageMargin
-                spacing: Theme.paddingMedium
+            // Connection status banner
+            Rectangle {
+                width: parent.width
+                height: statusColumn.height + Theme.paddingLarge * 2
+                color: bridge.watch_connected ? "#204020" : "#402020"
 
-                Image {
+                Column {
+                    id: statusColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    source: bridge.watch_connected ? "image://theme/icon-m-watch" : "image://theme/icon-m-usb"
-                    opacity: 0.8
+                    spacing: Theme.paddingSmall
+
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: Theme.paddingMedium
+
+                        Image {
+                            anchors.verticalCenter: parent.verticalCenter
+                            source: bridge.watch_connected ? "image://theme/icon-m-watch" : "image://theme/icon-m-usb"
+                            opacity: 0.8
+                        }
+
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: bridge.watch_connected ? "Mounted" : "Not mounted"
+                            color: Theme.highlightColor
+                            font.pixelSize: Theme.fontSizeLarge
+                        }
+                    }
+
+                    Label {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: bridge.watch_mount_path || ""
+                        visible: bridge.watch_connected
+                        color: Theme.secondaryColor
+                        font.pixelSize: Theme.fontSizeSmall
+                    }
+
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * Theme.horizontalPageMargin
+                        text: "Connect your device via USB and mount the storage to sync data"
+                        color: Theme.secondaryColor
+                        font.pixelSize: Theme.fontSizeSmall
+                        wrapMode: Text.WordWrap
+                        horizontalAlignment: Text.AlignHCenter
+                        visible: !bridge.watch_connected
+                    }
                 }
-
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: bridge.watch_connected
-                        ? bridge.watch_mount_path
-                        : "No device connected"
-                    color: Theme.secondaryColor
-                    font.pixelSize: Theme.fontSizeSmall
-                }
-            }
-
-            Label {
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                text: "Connect your watch via USB and mount the storage to sync data"
-                color: Theme.secondaryColor
-                font.pixelSize: Theme.fontSizeSmall
-                wrapMode: Text.WordWrap
-                horizontalAlignment: Text.AlignHCenter
-                visible: !bridge.watch_connected
-            }
-
-            Label {
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                text: bridge.sync_status
-                color: Theme.secondaryColor
-                font.pixelSize: Theme.fontSizeSmall
-                visible: bridge.sync_status !== "" && !bridge.syncing
             }
 
             Row {
@@ -137,13 +118,12 @@ Page {
 
                 Repeater {
                     model: [
-                        { "label": "Locations" + (bridge.locations_count > 0 ? " (" + bridge.locations_count + ")" : ""), "icon": "icon-m-location", "page": "LocationMapPage.qml", "enabled": bridge.locations_count > 0 },
-                        { "label": "Add Location",  "icon": "icon-m-add",     "page": "NewLocationPage.qml",  "enabled": true },
-                        { "label": "New Course",     "icon": "icon-m-add",     "page": "NewCoursePage.qml",    "enabled": true },
-                        { "label": "Activities" + (bridge.activity_count > 0 ? " (" + bridge.activity_count + ")" : ""), "icon": "icon-m-clock", "page": "ActivitiesMapPage.qml", "enabled": true },
-                        { "label": "Device",         "icon": "icon-m-watch",   "page": "DevicePage.qml",       "enabled": true },
-                        { "label": "Settings",       "icon": "icon-m-setting", "page": "SettingsPage.qml",     "enabled": true },
-                        { "label": "About",          "icon": "icon-m-about",   "page": "AboutPage.qml",        "enabled": true }
+                        { "label": "Activities" + (bridge.activity_count > 0 ? " (" + bridge.activity_count + ")" : ""), "icon": "icon-m-clock", "page": "MapPage.qml", "mode": "activities", "enabled": true },
+                        { "label": "Locations" + (bridge.locations_count > 0 ? " (" + bridge.locations_count + ")" : ""), "icon": "icon-m-location", "page": "MapPage.qml", "mode": "locations", "enabled": true },
+                        { "label": "Courses" + (bridge.courses_count > 0 ? " (" + bridge.courses_count + ")" : ""), "icon": "icon-m-send", "page": "MapPage.qml", "mode": "courses", "enabled": true },
+                        { "label": "Device",         "icon": "icon-m-watch",   "page": "DevicePage.qml",       "mode": "", "enabled": true },
+                        { "label": "Settings",       "icon": "icon-m-setting", "page": "SettingsPage.qml",     "mode": "", "enabled": true },
+                        { "label": "About",          "icon": "icon-m-about",   "page": "AboutPage.qml",        "mode": "", "enabled": true }
                     ]
 
                     delegate: Rectangle {
@@ -176,7 +156,13 @@ Page {
                         MouseArea {
                             anchors.fill: parent
                             enabled: modelData.enabled
-                            onClicked: pageStack.push(Qt.resolvedUrl(modelData.page))
+                            onClicked: {
+                                if (modelData.mode) {
+                                    pageStack.push(Qt.resolvedUrl(modelData.page), {"mode": modelData.mode})
+                                } else {
+                                    pageStack.push(Qt.resolvedUrl(modelData.page))
+                                }
+                            }
                         }
                     }
                 }

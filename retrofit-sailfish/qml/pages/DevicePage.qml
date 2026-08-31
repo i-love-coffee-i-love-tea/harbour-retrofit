@@ -48,7 +48,7 @@ Page {
 
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: bridge.watch_connected ? "Connected" : "Disconnected"
+                            text: bridge.watch_connected ? "Mounted" : "Not mounted"
                             color: Theme.highlightColor
                             font.pixelSize: Theme.fontSizeLarge
                         }
@@ -65,7 +65,7 @@ Page {
                     Label {
                         x: Theme.horizontalPageMargin
                         width: parent.width - 2 * Theme.horizontalPageMargin
-                        text: "Connect your watch via USB and mount the storage to sync data"
+                        text: "Connect your device via USB and mount the storage to sync data"
                         color: Theme.secondaryColor
                         font.pixelSize: Theme.fontSizeSmall
                         wrapMode: Text.WordWrap

@@ -16,6 +16,19 @@ ApplicationWindow {
         bridge.check_watch()
     }
 
+    Timer {
+        id: activityFlushTimer
+        interval: 200
+        running: true
+        repeat: true
+        onTriggered: {
+            bridge.flush_activities()
+            if (!bridge.is_loading_activities()) {
+                activityFlushTimer.stop()
+            }
+        }
+    }
+
     Connections {
         target: RootApp
         onLastWindowClosed: Qt.quit()

@@ -3,19 +3,34 @@ import QtPositioning 5.0
 import Sailfish.Silica 1.0
 
 Page {
-    id: activitiesMapPage
+    id: mapPage
 
+    property string mode: "activities"  // "activities", "locations", "courses"
+    property bool isActivities: mode === "activities"
+    property bool isLocations: mode === "locations"
+    property bool isCourses: mode === "courses"
+
+    // Activities data
     property var activitySummaries: []
     property var loadedTracks: ({})
     property var loadedEvents: ({})
     property int selectedActivity: -1
-    property bool landscape: width > height
     property string plotMetric: "speed"
     property real scrubPosition: -1
     property bool showEvents: false
     property var trackColors: ["#cc0000", "#0066cc", "#009933", "#cc6600", "#9900cc", "#009999", "#cc0066", "#666600"]
     property var metricDefs: []
     property var filteredMetricDefs: metricDefs
+
+    // Locations data
+    property var locationCoords: []
+    property real initialLat: 0
+    property real initialLon: 0
+
+    // Courses data
+    property var courseList: []
+
+    property bool landscape: width > height
 
     function mc(key) {
         if (key === "speed") return { "label": "Speed", "unit": "km/h", "color": "#00cc66", "displayScale": 3.6 }
@@ -144,6 +159,107 @@ Page {
 
     function formatDistance(m) {
         return (m / 1000).toFixed(1) + " km"
+    }
+
+    function loadCourses() {
+        var count = bridge.courses_count
+        var list = []
+        for (var i = 0; i < count; i++) {
+            list.push(bridge.course_details(i))
+        }
+        courseList = list
+    }
+
+    function centerOnLocation(lat, lon) {
+        var activeMap = landscape ? mapLandscape : map
+        activeMap.centerLat = lat
+        activeMap.centerLon = lon
+        activeMap.zoomLevel = Math.max(activeMap.zoomLevel, 12)
+        activeMap.updateTiles()
+    }
+
+    function centerOnCourse(index) {
+        var details = courseList[index]
+        if (!details || !details.points || details.points.length === 0) return
+        var pts = details.points
+        var activeMap = landscape ? mapLandscape : map
+        var minLat = 90, maxLat = -90, minLon = 180, maxLon = -180
+        for (var i = 0; i < pts.length; i++) {
+            if (pts[i].lat < minLat) minLat = pts[i].lat
+            if (pts[i].lat > maxLat) maxLat = pts[i].lat
+            if (pts[i].lon < minLon) minLon = pts[i].lon
+            if (pts[i].lon > maxLon) maxLon = pts[i].lon
+        }
+        activeMap.centerLat = (minLat + maxLat) / 2
+        activeMap.centerLon = (minLon + maxLon) / 2
+        var latSpan = Math.max(maxLat - minLat, 0.001)
+        var lonSpan = Math.max(maxLon - minLon, 0.001)
+        var cosLat = Math.cos(activeMap.centerLat * Math.PI / 180)
+        if (cosLat < 0.1) cosLat = 0.1
+        var containerW = activeMap.width || 540
+        var containerH = activeMap.height || 960
+        var zoomW = Math.log(containerW * 360 / (lonSpan * 256 / cosLat)) / Math.LN2
+        var zoomH = Math.log(containerH * 360 / (latSpan * 256)) / Math.LN2
+        activeMap.zoomLevel = Math.min(18, Math.max(5, Math.floor(Math.min(zoomW, zoomH))))
+        activeMap.updateTiles()
+        markersCanvasPortrait.requestPaint()
+        markersCanvasLandscape.requestPaint()
+    }
+
+    function paintLocationMarkers(ctx, activeMap) {
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+        for (var i = 0; i < locationCoords.length; i++) {
+            var loc = locationCoords[i]
+            if (Math.abs(loc.lat) < 5 && Math.abs(loc.lon) < 5) continue
+            var pixel = activeMap.latLonToPixel(loc.lat, loc.lon)
+            ctx.beginPath()
+            ctx.arc(pixel.x, pixel.y, 8, 0, Math.PI * 2)
+            ctx.fillStyle = "#cc0000"
+            ctx.fill()
+            ctx.strokeStyle = "#ffffff"
+            ctx.lineWidth = 2
+            ctx.stroke()
+            ctx.fillStyle = "#ffffff"
+            ctx.font = "bold 11px sans-serif"
+            ctx.textAlign = "center"
+            ctx.fillText(loc.name, pixel.x, pixel.y + 20)
+        }
+    }
+
+    function paintCourseTracks(ctx, activeMap) {
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+        var colors = ["#0066cc", "#cc0000", "#009933", "#cc6600", "#9900cc"]
+        for (var c = 0; c < courseList.length; c++) {
+            var pts = courseList[c].points
+            if (!pts || pts.length < 2) continue
+            ctx.beginPath()
+            var first = activeMap.latLonToPixel(pts[0].lat, pts[0].lon)
+            ctx.moveTo(first.x, first.y)
+            for (var j = 1; j < pts.length; j++) {
+                var pixel = activeMap.latLonToPixel(pts[j].lat, pts[j].lon)
+                ctx.lineTo(pixel.x, pixel.y)
+            }
+            ctx.strokeStyle = colors[c % colors.length]
+            ctx.lineWidth = 3
+            ctx.stroke()
+        }
+    }
+
+    function findNearestLocation(lat, lon) {
+        var threshold = 0.005
+        var bestIdx = -1
+        var bestDist = threshold
+        for (var i = 0; i < locationCoords.length; i++) {
+            var c = locationCoords[i]
+            var dlat = Math.abs(c.lat - lat)
+            var dlon = Math.abs(c.lon - lon)
+            var dist = Math.sqrt(dlat * dlat + dlon * dlon)
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = i
+            }
+        }
+        return bestIdx
     }
 
     function getPointMetric(point) {
@@ -331,16 +447,25 @@ Page {
     }
 
     Component.onCompleted: {
-        metricDefs = bridge.metric_registry()
-        bridge.flush_activities()
-        loadSummaries()
-        if (bridge.is_loading_activities()) {
-            pollTimer.start()
-        } else if (activitySummaries.length === 0) {
-            bridge.load_activities()
-            pollTimer.start()
-        } else if (selectedActivity < 0) {
-            centerOnActivity(0)
+        if (isActivities) {
+            metricDefs = bridge.metric_registry()
+            bridge.flush_activities()
+            loadSummaries()
+            if (bridge.is_loading_activities()) {
+                pollTimer.start()
+            } else if (activitySummaries.length === 0) {
+                bridge.load_activities()
+                pollTimer.start()
+            } else if (selectedActivity < 0) {
+                centerOnActivity(0)
+            }
+        } else if (isLocations) {
+            locationCoords = bridge.all_location_coords()
+            if (initialLat !== 0 || initialLon !== 0) {
+                centerOnLocation(initialLat, initialLon)
+            }
+        } else if (isCourses) {
+            loadCourses()
         }
     }
 
@@ -367,19 +492,44 @@ Page {
         onError_occurred: console.log("RetroFIT: " + message)
     }
 
-    PageHeader {
-        id: header
+    SilicaFlickable {
+        id: headerFlickable
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        title: "Activities"
-        description: activitySummaries.length + " activities"
-        z: 1
+        height: header.height
+        contentHeight: header.height
+        clip: false
+        z: 10
+
+        PullDownMenu {
+            MenuItem {
+                text: "Add Location"
+                visible: isLocations
+                onClicked: pageStack.push(Qt.resolvedUrl("NewLocationPage.qml"))
+            }
+            MenuItem {
+                text: "New Course"
+                visible: isCourses
+                onClicked: pageStack.push(Qt.resolvedUrl("NewCoursePage.qml"))
+            }
+        }
+
+        PageHeader {
+            id: header
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            title: isActivities ? "Activities" : isLocations ? "Locations" : "Courses"
+            description: isActivities ? (activitySummaries.length + " activities")
+                        : isLocations ? (locationCoords.length + " locations" + (bridge.locations_dirty ? " (unsaved)" : ""))
+                        : (courseList.length + " courses")
+        }
     }
 
     // Portrait
     Column {
-        anchors.top: header.bottom
+        anchors.top: headerFlickable.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -387,12 +537,27 @@ Page {
 
         Item {
             width: parent.width
-            height: parent.height * 0.50
+            height: parent.height * (isActivities ? 0.50 : 0.65)
 
             MapPageBase {
                 id: map
                 anchors.fill: parent
                 pageTitle: ""
+                onMapClicked: {
+                    if (isLocations) {
+                        var idx = findNearestLocation(lat, lon)
+                        if (idx >= 0) {
+                            var details = bridge.location_details(idx)
+                            pageStack.push(Qt.resolvedUrl("LocationDetailPage.qml"), {
+                                locationIndex: idx,
+                                locationName: details.name || "",
+                                locationLat: details.lat || 0,
+                                locationLon: details.lon || 0,
+                                locationElevation: details.elevation || 0
+                            })
+                        }
+                    }
+                }
             }
 
             Canvas {
@@ -401,8 +566,14 @@ Page {
                 renderStrategy: Canvas.Cooperative
                 z: 2
                 onPaint: {
-                    if (Object.keys(loadedTracks).length === 0) return
-                    paintTracks(getContext("2d"), map)
+                    if (isActivities) {
+                        if (Object.keys(loadedTracks).length === 0) return
+                        paintTracks(getContext("2d"), map)
+                    } else if (isLocations) {
+                        paintLocationMarkers(getContext("2d"), map)
+                    } else if (isCourses) {
+                        paintCourseTracks(getContext("2d"), map)
+                    }
                 }
                 Connections {
                     target: map
@@ -412,9 +583,10 @@ Page {
                 }
             }
 
-            // Events toggle overlay on map
+            // Events toggle overlay on map (activities only)
             Rectangle {
                 id: eventTogglePortrait
+                visible: isActivities
                 anchors.top: parent.top
                 anchors.topMargin: Theme.paddingSmall
                 anchors.right: parent.right
@@ -447,6 +619,7 @@ Page {
         Item {
             width: parent.width
             height: parent.height * 0.15
+            visible: isActivities
 
             Canvas {
                 id: plotCanvas
@@ -510,12 +683,14 @@ Page {
 
         Item {
             width: parent.width
-            height: parent.height * 0.35
+            height: parent.height * (isActivities ? 0.35 : 0.35)
 
+            // Activities list
             ListView {
                 anchors.fill: parent
                 clip: true
                 model: activitySummaries
+                visible: isActivities
                 delegate: ListItem {
                     width: parent.width
                     highlighted: index === selectedActivity
@@ -553,26 +728,77 @@ Page {
                     }
                 }
             }
+
+            // Locations list
+            ListView {
+                anchors.fill: parent
+                clip: true
+                model: locationCoords
+                visible: isLocations
+                delegate: ListItem {
+                    width: parent.width
+                    onClicked: centerOnLocation(modelData.lat, modelData.lon)
+                    menu: ContextMenu {
+                        MenuItem {
+                            text: "Copy Coordinates"
+                            onClicked: {
+                                var coord = modelData.lat.toFixed(6) + ", " + modelData.lon.toFixed(6)
+                                Clipboard.text = coord
+                            }
+                        }
+                    }
+                    Label {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Theme.horizontalPageMargin
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.name
+                        color: highlighted ? Theme.highlightColor : Theme.primaryColor
+                        font.pixelSize: Theme.fontSizeMedium
+                    }
+                }
+            }
+
+            // Courses list
+            ListView {
+                anchors.fill: parent
+                clip: true
+                model: courseList
+                visible: isCourses
+                delegate: BackgroundItem {
+                    width: parent.width
+                    onClicked: centerOnCourse(index)
+                    Label {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Theme.horizontalPageMargin
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.name || "Course " + (index + 1)
+                        color: highlighted ? Theme.highlightColor : Theme.primaryColor
+                        font.pixelSize: Theme.fontSizeMedium
+                    }
+                }
+            }
         }
     }
 
     // Landscape
     Row {
-        anchors.top: header.bottom
+        anchors.top: headerFlickable.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: landscape
 
         Column {
-            width: parent.width * 0.30
+            width: parent.width * (isActivities ? 0.30 : 0.35)
             height: parent.height
 
+            // Activities list (landscape)
             ListView {
                 width: parent.width
                 height: parent.height
                 clip: true
                 model: activitySummaries
+                visible: isActivities
                 delegate: ListItem {
                     width: parent.width
                     height: Theme.itemSizeSmall
@@ -609,20 +835,94 @@ Page {
                     }
                 }
             }
+
+            // Locations list (landscape)
+            ListView {
+                width: parent.width
+                height: parent.height
+                clip: true
+                model: locationCoords
+                visible: isLocations
+                delegate: ListItem {
+                    width: parent.width
+                    height: Theme.itemSizeSmall
+                    onClicked: centerOnLocation(modelData.lat, modelData.lon)
+                    menu: ContextMenu {
+                        MenuItem {
+                            text: "Copy Coordinates"
+                            onClicked: {
+                                var coord = modelData.lat.toFixed(6) + ", " + modelData.lon.toFixed(6)
+                                Clipboard.text = coord
+                            }
+                        }
+                    }
+                    Label {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Theme.horizontalPageMargin
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.paddingSmall
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.name
+                        color: highlighted ? Theme.highlightColor : Theme.primaryColor
+                        font.pixelSize: Theme.fontSizeSmall
+                        truncationMode: TruncationMode.Fade
+                    }
+                }
+            }
+
+            // Courses list (landscape)
+            ListView {
+                width: parent.width
+                height: parent.height
+                clip: true
+                model: courseList
+                visible: isCourses
+                delegate: BackgroundItem {
+                    width: parent.width
+                    height: Theme.itemSizeSmall
+                    onClicked: centerOnCourse(index)
+                    Label {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Theme.horizontalPageMargin
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.paddingSmall
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.name || "Course " + (index + 1)
+                        color: highlighted ? Theme.highlightColor : Theme.primaryColor
+                        font.pixelSize: Theme.fontSizeSmall
+                        truncationMode: TruncationMode.Fade
+                    }
+                }
+            }
         }
 
         Column {
-            width: parent.width * 0.70
+            width: parent.width * (isActivities ? 0.70 : 0.65)
             height: parent.height
 
             Item {
                 width: parent.width
-                height: parent.height * 0.70
+                height: isActivities ? parent.height * 0.70 : parent.height
 
                 MapPageBase {
                     id: mapLandscape
                     anchors.fill: parent
                     pageTitle: ""
+                    onMapClicked: {
+                        if (isLocations) {
+                            var idx = findNearestLocation(lat, lon)
+                            if (idx >= 0) {
+                                var details = bridge.location_details(idx)
+                                pageStack.push(Qt.resolvedUrl("LocationDetailPage.qml"), {
+                                    locationIndex: idx,
+                                    locationName: details.name || "",
+                                    locationLat: details.lat || 0,
+                                    locationLon: details.lon || 0,
+                                    locationElevation: details.elevation || 0
+                                })
+                            }
+                        }
+                    }
                 }
 
                 Canvas {
@@ -631,8 +931,14 @@ Page {
                     renderStrategy: Canvas.Cooperative
                     z: 2
                     onPaint: {
-                        if (Object.keys(loadedTracks).length === 0) return
-                        paintTracks(getContext("2d"), mapLandscape)
+                        if (isActivities) {
+                            if (Object.keys(loadedTracks).length === 0) return
+                            paintTracks(getContext("2d"), mapLandscape)
+                        } else if (isLocations) {
+                            paintLocationMarkers(getContext("2d"), mapLandscape)
+                        } else if (isCourses) {
+                            paintCourseTracks(getContext("2d"), mapLandscape)
+                        }
                     }
                     Connections {
                         target: mapLandscape
@@ -642,8 +948,9 @@ Page {
                     }
                 }
 
-                // Events toggle overlay on landscape map
+                // Events toggle overlay on landscape map (activities only)
                 Rectangle {
+                    visible: isActivities
                     anchors.top: parent.top
                     anchors.topMargin: Theme.paddingSmall
                     anchors.right: parent.right
@@ -673,9 +980,11 @@ Page {
                 }
             }
 
+            // Plot area (landscape, activities only)
             Item {
                 width: parent.width
                 height: parent.height * 0.30
+                visible: isActivities
 
                 Canvas {
                     id: plotCanvasLandscape
